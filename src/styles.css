@@ -131,11 +131,10 @@ body {
   width: 24px;
   height: 24px;
   border-radius: 6px;
-  background: var(--accent-soft);
-  color: var(--accent-soft-text);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
 .brand-title {

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7c77f4" />
+      <stop offset="55%" stop-color="#5d57dc" />
+      <stop offset="100%" stop-color="#4740c4" />
+    </linearGradient>
+    <linearGradient id="shine" x1="32" y1="2" x2="32" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bg)" />
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="url(#shine)" stroke-width="1.5" />
+  <path d="M21.5 29.5V36C21.5 40.4 25.1 44 29.5 44H35.5" stroke="#d8dcff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" />
+  <rect x="13" y="13" width="17" height="17" rx="4.5" fill="#ffffff" />
+  <circle cx="43.5" cy="44" r="8.5" fill="#ffffff" />
+  <path d="M44 12.5C44.6 17.4 46.6 19.4 51.5 20C46.6 20.6 44.6 22.6 44 27.5C43.4 22.6 41.4 20.6 36.5 20C41.4 19.4 43.4 17.4 44 12.5Z" fill="#fde047" />
+</svg>

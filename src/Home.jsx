@@ -510,17 +510,23 @@ export default function Home() {
           <div className="brand-group">
             <span className="brand-mark" aria-hidden="true">
               <svg
-                width="17"
-                height="17"
-                viewBox="0 0 28 28"
+                width="24"
+                height="24"
+                viewBox="0 0 64 64"
                 fill="none"
-                stroke="currentColor"
-                strokeWidth="2.1"
-                strokeLinecap="round"
-                strokeLinejoin="round"
               >
-                <path d="M5 20.5 18.8 6.7a2.2 2.2 0 0 1 3.1 3.1L8.1 23.6 4 24.5l1-4Z" />
-                <path d="m16.2 9.3 3.1 3.1" />
+                <defs>
+                  <linearGradient id="brand-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#7c77f4" />
+                    <stop offset="55%" stopColor="#5d57dc" />
+                    <stop offset="100%" stopColor="#4740c4" />
+                  </linearGradient>
+                </defs>
+                <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#brand-bg)" />
+                <path d="M21.5 29.5V36C21.5 40.4 25.1 44 29.5 44H35.5" stroke="#d8dcff" strokeWidth="4.2" strokeLinecap="round" strokeLinejoin="round" />
+                <rect x="13" y="13" width="17" height="17" rx="4.5" fill="#ffffff" />
+                <circle cx="43.5" cy="44" r="8.5" fill="#ffffff" />
+                <path d="M44 12.5C44.6 17.4 46.6 19.4 51.5 20C46.6 20.6 44.6 22.6 44 27.5C43.4 22.6 41.4 20.6 36.5 20C41.4 19.4 43.4 17.4 44 12.5Z" fill="#fde047" />
               </svg>
             </span>
             <span className="brand-title">Excalidraw</span>
