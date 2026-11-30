@@ -15,6 +15,7 @@ import {
   getBoardPath,
   isSlugTaken,
   normalizeBoardSlug,
+  resolveSlugCollisions,
 } from "../src/slugCore.js";
 
 function installMockLocalStorage() {
@@ -119,4 +120,29 @@ test("findBoardByRef, isSlugTaken, and getBoardPath handle IDs and custom slugs"
     getBoardPath(boards[1]),
     `/board/${encodeURIComponent("会议纪要")}`
   );
+});
+
+test("Issue #6 regression: resolveSlugCollisions, deterministic findBoardByRef, and collision-safe getBoardPath", () => {
+  const colliding = [
+    { id: "b_newer", title: "B", slug: "notes", slugUpdatedAt: 200, createdAt: 200 },
+    { id: "a_older", title: "A", slug: "notes", slugUpdatedAt: 100, createdAt: 100 },
+    { id: "c_shadow", title: "C", slug: "a_older", slugUpdatedAt: 50, createdAt: 50 },
+  ];
+
+  // Even before sync resolves duplicates, getBoardPath with allBoards falls back to immutable ID
+  assert.equal(getBoardPath(colliding[0], colliding), "/board/b_newer");
+  assert.equal(getBoardPath(colliding[1], colliding), "/board/a_older");
+  // findBoardByRef resolves deterministically regardless of array order
+  assert.equal(findBoardByRef(colliding, "notes")?.id, "a_older");
+  assert.equal(findBoardByRef([...colliding].reverse(), "notes")?.id, "a_older");
+
+  const resolved = resolveSlugCollisions(colliding);
+  assert.equal(resolved.get("a_older").slug, "notes");
+  assert.equal(resolved.get("a_older").cleared, false);
+  assert.equal(resolved.get("b_newer").slug, "");
+  assert.equal(resolved.get("b_newer").cleared, true);
+  assert.ok(resolved.get("b_newer").nextSlugUpdatedAt > 200);
+  // Slug shadowing another live board's immutable ID is always cleared
+  assert.equal(resolved.get("c_shadow").slug, "");
+  assert.equal(resolved.get("c_shadow").cleared, true);
 });

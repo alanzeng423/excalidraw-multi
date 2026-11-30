@@ -529,3 +529,59 @@ test("Issue #5 regression: filename swap stages writes so 503 on Commit 1 or Com
   assert.equal(fresh2.sceneMap.get("b1")?.elements?.[0]?.text, "ALPHA ART");
   assert.equal(fresh2.sceneMap.get("b2")?.elements?.[0]?.text, "BETA ART");
 });
+
+test("Issue #6 regression: two offline devices picking the same custom slug converge to one unambiguous owner across A->B->A sync", async () => {
+  const dav = createMockDavServer();
+
+  // Device A has Board A with slug "notes" (earlier)
+  const devA = createMemoryStorage({
+    boards: [
+      {
+        id: "boardA",
+        title: "Device A Notes",
+        slug: "notes",
+        slugUpdatedAt: 100,
+        createdAt: 100,
+        updatedAt: 100,
+        contentUpdatedAt: 100,
+        titleUpdatedAt: 100,
+      },
+    ],
+    scenes: {
+      boardA: { elements: [{ id: "eA", type: "text", text: "A" }], appState: {} },
+    },
+  });
+
+  // Device B offline also chooses slug "notes" for Board B (later)
+  const devB = createMemoryStorage({
+    boards: [
+      {
+        id: "boardB",
+        title: "Device B Notes",
+        slug: "notes",
+        slugUpdatedAt: 200,
+        createdAt: 200,
+        updatedAt: 200,
+        contentUpdatedAt: 200,
+        titleUpdatedAt: 200,
+      },
+    ],
+    scenes: {
+      boardB: { elements: [{ id: "eB", type: "text", text: "B" }], appState: {} },
+    },
+  });
+
+  // Sync A -> B -> A
+  await runWebDAVSync(BASE_CONFIG, { fetchFn: dav.fetchFn, storage: devA.storage });
+  await runWebDAVSync(BASE_CONFIG, { fetchFn: dav.fetchFn, storage: devB.storage });
+  await runWebDAVSync(BASE_CONFIG, { fetchFn: dav.fetchFn, storage: devA.storage });
+
+  const idx = JSON.parse(dav.files.get("/dav/excalidraw/index.json"));
+  assert.equal(idx.boards.boardA.slug, "notes");
+  assert.equal(idx.boards.boardB.slug, undefined);
+
+  assert.equal(devA.boardMap.get("boardA")?.slug, "notes");
+  assert.equal(devA.boardMap.get("boardB")?.slug, undefined);
+  assert.equal(devB.boardMap.get("boardA")?.slug, "notes");
+  assert.equal(devB.boardMap.get("boardB")?.slug, undefined);
+});

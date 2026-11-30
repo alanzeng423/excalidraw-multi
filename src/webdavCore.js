@@ -1,3 +1,5 @@
+import { resolveSlugCollisions } from "./slugCore.js";
+
 function encodeBasicAuth(username, password) {
   const bytes = new TextEncoder().encode(`${username}:${password}`);
   let bin = "";
@@ -544,6 +546,26 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
       pulledFiles: null,
       uploadPayload: null,
     });
+  }
+
+  // 3b.5 Deterministically resolve any custom slug collisions across live boards
+  //      (e.g. two offline devices picked the same slug for different boards)
+  const slugResolutions = resolveSlugCollisions(
+    livePlans.map((p) => ({
+      id: p.id,
+      slug: p.mergedSlug,
+      slugUpdatedAt: p.mergedSlugTs,
+      createdAt: p.createdAt,
+    }))
+  );
+  for (const plan of livePlans) {
+    const res = slugResolutions.get(plan.id);
+    if (res?.cleared) {
+      plan.mergedSlug = "";
+      plan.mergedSlugTs = res.nextSlugUpdatedAt;
+      plan.slugFromRemote = true;
+      plan.slugToRemote = true;
+    }
   }
 
   // 3c. Deterministically assign target remote filenames across all live boards

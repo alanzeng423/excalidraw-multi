@@ -5563,3 +5563,96 @@ body.is-marquee-selecting * {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- PDF Import Modal ---------- */
+.pdf-modal-card {
+  width: min(500px, calc(100vw - 28px));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pdf-loading-state {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.pdf-seg-group {
+  display: flex;
+  gap: 6px;
+}
+
+.pdf-seg-btn {
+  flex: 1;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--island-bg);
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.12s, background-color 0.12s, color 0.12s;
+}
+
+.pdf-seg-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.pdf-seg-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(105, 101, 219, 0.12));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.pdf-seg-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.pdf-field-err {
+  font-size: 11.5px;
+  color: var(--danger);
+}
+
+.pdf-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+}
+
+.pdf-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.pdf-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.pdf-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.15s ease;
+}
+
+.pdf-summary-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}

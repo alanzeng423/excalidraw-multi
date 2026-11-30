@@ -4,6 +4,7 @@ import {
   exportToCanvas,
   exportToSvg,
   loadFromBlob,
+  restoreElements,
   serializeAsJSON,
 } from "@excalidraw/excalidraw";
 import {
@@ -39,7 +40,10 @@ import {
 } from "./selectionCore";
 import FontSettingsModal from "./FontSettingsModal";
 import SlugModal from "./SlugModal";
+import PdfImportModal from "./PdfImportModal";
 import { getBoardPath } from "./slugCore";
+import { isPdfFile, stripPdfExtension } from "./pdfCore";
+import { getDefaultCjkFontId, getDefaultLatinFontFamily } from "./cjkFonts";
 
 const THEME_KEY = "excalidraw-multi:home-theme";
 const ACTIVE_FOLDER_KEY = "excalidraw-multi:active-folder";
@@ -475,6 +479,7 @@ export default function Home() {
   const [davModalOpen, setDavModalOpen] = useState(false);
   const [fontModalOpen, setFontModalOpen] = useState(false);
   const [slugModalBoard, setSlugModalBoard] = useState(null);
+  const [pendingPdfFile, setPendingPdfFile] = useState(null);
   const [syncState, setSyncState] = useState("idle"); // idle | syncing | ok | error
   const [syncMsg, setSyncMsg] = useState("");
   const [lastSyncAt, setLastSyncAt] = useState(() => getLastSyncAt());
@@ -682,6 +687,10 @@ export default function Home() {
 
   const handleImportNewBoard = async (file) => {
     if (!file) return;
+    if (isPdfFile(file)) {
+      setPendingPdfFile(file);
+      return;
+    }
     try {
       const data = await loadFromBlob(file, null, null);
       const baseName = file.name.replace(/\.(excalidraw|json)$/i, "").trim();
@@ -701,6 +710,26 @@ export default function Home() {
     } catch (err) {
       alert("Import failed: " + (err?.message || err));
     }
+  };
+
+  const handlePdfCreateBoard = async (result, file) => {
+    const restored = restoreElements(result.elementSpecs || [], null);
+    const scene = {
+      elements: restored,
+      appState: {
+        currentItemFontFamily: getDefaultLatinFontFamily(),
+        viewBackgroundColor: "#ffffff",
+      },
+    };
+    const board = await createBoardWithData(
+      stripPdfExtension(file?.name, isZh ? "PDF 画板" : "PDF Board"),
+      scene,
+      result.files || {},
+      undefined,
+      currentFolderId
+    );
+    scheduleAutoSync(2000);
+    navigate(getBoardPath(board));
   };
 
   const handleRenameSubmit = async (id) => {
@@ -975,6 +1004,7 @@ export default function Home() {
         davModalOpen ||
         fontModalOpen ||
         slugModalBoard ||
+        pendingPdfFile ||
         editingId ||
         editingFolderId ||
         creatingFolderParent !== undefined
@@ -1018,6 +1048,7 @@ export default function Home() {
     davModalOpen,
     fontModalOpen,
     slugModalBoard,
+    pendingPdfFile,
     editingId,
     editingFolderId,
     creatingFolderParent,
@@ -1060,7 +1091,7 @@ export default function Home() {
     }
     if (e.button === 0) {
       e.preventDefault();
-      navigate(getBoardPath(board));
+      navigate(getBoardPath(board, boards));
     }
   };
 
@@ -1330,6 +1361,19 @@ export default function Home() {
       className={`canvas-page ${dark ? "theme-dark" : ""} ${visibleSelectedIds.size > 0 ? "has-selection" : ""}`}
       onPointerDown={handleCanvasPointerDown}
       onContextMenu={handleCanvasContextMenu}
+      onDragOver={(e) => {
+        if (Array.from(e.dataTransfer?.types || []).includes("Files")) {
+          e.preventDefault();
+        }
+      }}
+      onDrop={(e) => {
+        const files = Array.from(e.dataTransfer?.files || []);
+        const pdfFile = files.find((f) => isPdfFile(f));
+        if (pdfFile) {
+          e.preventDefault();
+          setPendingPdfFile(pdfFile);
+        }
+      }}
     >
       <header className="canvas-topbar">
         <div className="island bar-island">
@@ -1387,8 +1431,8 @@ export default function Home() {
             <button
               className="tool-btn icon-only"
               type="button"
-              title="Import .excalidraw"
-              aria-label="Import .excalidraw"
+              title={isZh ? "导入 .excalidraw 或 PDF" : "Import .excalidraw or PDF"}
+              aria-label={isZh ? "导入 .excalidraw 或 PDF" : "Import .excalidraw or PDF"}
               onClick={() => fileInputRef.current?.click()}
             >
               <svg
@@ -1957,7 +2001,7 @@ export default function Home() {
                           </button>
                           <a
                             className="tile-preview-link"
-                            href={getBoardPath(board)}
+                            href={getBoardPath(board, boards)}
                             onClick={(e) => handleBoardLinkClick(e, board)}
                           >
                             <BoardPreview
@@ -1984,7 +2028,7 @@ export default function Home() {
                               <div className="tile-title-row">
                                 <a
                                   className="tile-title"
-                                  href={getBoardPath(board)}
+                                  href={getBoardPath(board, boards)}
                                   onClick={(e) => handleBoardLinkClick(e, board)}
                                 >
                                   {board.title}
@@ -2094,7 +2138,7 @@ export default function Home() {
 
                                 <a
                                   className="tile-icon-btn"
-                                  href={getBoardPath(board)}
+                                  href={getBoardPath(board, boards)}
                                   target="_blank"
                                   rel="noreferrer"
                                   title={isZh ? "新标签页打开" : "Open in new tab"}
@@ -2350,7 +2394,7 @@ export default function Home() {
                       className="ctx-item"
                       onClick={() => {
                         setCtxMenu(null);
-                        navigate(getBoardPath(targetBoard));
+                        navigate(getBoardPath(targetBoard, boards));
                       }}
                     >
                       <span>{isZh ? "打开画板" : "Open board"}</span>
@@ -2360,7 +2404,7 @@ export default function Home() {
                       className="ctx-item"
                       onClick={() => {
                         setCtxMenu(null);
-                        window.open(getBoardPath(targetBoard), "_blank");
+                        window.open(getBoardPath(targetBoard, boards), "_blank");
                       }}
                     >
                       <span>{isZh ? "在新标签页打开" : "Open in new tab"}</span>
@@ -2555,7 +2599,7 @@ export default function Home() {
                     fileInputRef.current?.click();
                   }}
                 >
-                  <span>{isZh ? "导入 .excalidraw" : "Import .excalidraw"}</span>
+                  <span>{isZh ? "导入 .excalidraw / PDF" : "Import .excalidraw / PDF"}</span>
                 </button>
                 {filtered.length > 0 && (
                   <>
@@ -2636,10 +2680,25 @@ export default function Home() {
         />
       )}
 
+      {pendingPdfFile && (
+        <PdfImportModal
+          file={pendingPdfFile}
+          isZh={isZh}
+          isDark={dark}
+          cjkFont={getDefaultCjkFontId()}
+          fontFamily={getDefaultLatinFontFamily()}
+          startX={72}
+          startY={120}
+          mode="home"
+          onImported={handlePdfCreateBoard}
+          onClose={() => setPendingPdfFile(null)}
+        />
+      )}
+
       <input
         ref={fileInputRef}
         type="file"
-        accept=".excalidraw,.json,application/json"
+        accept=".excalidraw,.json,.pdf,application/json,application/pdf"
         hidden
         onChange={(e) => {
           handleImportNewBoard(e.target.files?.[0]);

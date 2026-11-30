@@ -1,6 +1,7 @@
 node_modules/
 dist/
 public/fonts/
+public/pdfjs/
 .cloudflare/
 .wrangler/
 .env

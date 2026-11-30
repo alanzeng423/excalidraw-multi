@@ -223,7 +223,7 @@ export default function BoardSidebar({
                   style={{ paddingLeft: `${41 + depth * 14}px` }}
                   title={b.title}
                   onClick={() => {
-                    if (b.id !== boardId) onSwitchBoard(b);
+                    if (b.id !== boardId) onSwitchBoard(b, boards);
                   }}
                 >
                   <svg
@@ -455,7 +455,7 @@ export default function BoardSidebar({
                       type="button"
                       className={`bsb-board-row ${b.id === boardId ? "active" : ""}`}
                       onClick={() => {
-                        if (b.id !== boardId) onSwitchBoard(b);
+                        if (b.id !== boardId) onSwitchBoard(b, boards);
                       }}
                     >
                       <svg className="bsb-board-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -502,7 +502,7 @@ export default function BoardSidebar({
                         className={`bsb-board-row ${b.id === boardId ? "active" : ""}`}
                         title={b.title}
                         onClick={() => {
-                          if (b.id !== boardId) onSwitchBoard(b);
+                          if (b.id !== boardId) onSwitchBoard(b, boards);
                         }}
                       >
                         <svg className="bsb-board-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">

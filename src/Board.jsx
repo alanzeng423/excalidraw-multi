@@ -25,6 +25,8 @@ import {
 } from "./storage";
 import { getBoardPath, safeDecodeRef } from "./slugCore";
 import SlugModal from "./SlugModal";
+import { isPdfFile } from "./pdfCore";
+import PdfImportModal from "./PdfImportModal";
 import { scheduleAutoSync } from "./webdav";
 import { createShareLink } from "./share";
 import { DEFAULT_MARKDOWN, MARKDOWN_LINK } from "./markdown";
@@ -142,6 +144,7 @@ function BoardCanvas({ id }) {
   const [title, setTitle] = useState("");
   const [slug, setSlug] = useState("");
   const [slugModalOpen, setSlugModalOpen] = useState(false);
+  const [pendingPdfFile, setPendingPdfFile] = useState(null);
   const [status, setStatus] = useState("");
   const [readOnly, setReadOnly] = useState(false);
   const [deleted, setDeleted] = useState(false);
@@ -189,6 +192,7 @@ function BoardCanvas({ id }) {
   const fileIdsRef = useRef(new Set());
   const knownTextIdsRef = useRef(new Set());
   const fileInputRef = useRef(null);
+  const pdfInputRef = useRef(null);
 
   const libraryAdapter = useMemo(
     () => ({
@@ -1000,6 +1004,10 @@ function BoardCanvas({ id }) {
 
   const handleImport = async (file) => {
     if (!api || !file) return;
+    if (isPdfFile(file)) {
+      if (!readOnlyRef.current) setPendingPdfFile(file);
+      return;
+    }
     if (
       api.getSceneElements().length &&
       !confirm("导入将替换当前画板的内容，确定继续吗？")
@@ -1027,6 +1035,88 @@ function BoardCanvas({ id }) {
       alert("导入失败：" + (err?.message || err));
     }
   };
+
+  const getPdfInsertOrigin = useCallback(() => {
+    if (!api) return { startX: 72, startY: 120 };
+    const live = api
+      .getSceneElements()
+      .filter((el) => el && !el.isDeleted && !el.customData?.isPlaceholder);
+    if (live.length === 0) {
+      return { startX: 72, startY: 168 };
+    }
+    let maxRight = -Infinity;
+    let minTop = Infinity;
+    for (const el of live) {
+      const right = (el.x || 0) + (el.width || 0);
+      if (right > maxRight) maxRight = right;
+      if ((el.y || 0) < minTop) minTop = el.y || 0;
+    }
+    return {
+      startX: Math.round(maxRight + 72),
+      startY: Math.round(Number.isFinite(minTop) ? minTop : 120),
+    };
+  }, [api]);
+
+  const handlePdfImported = useCallback(
+    async (result) => {
+      if (!api || readOnlyRef.current || !result) return;
+      const binaryFiles = Object.values(result.files || {});
+      if (binaryFiles.length > 0) {
+        api.addFiles(binaryFiles);
+      }
+      const restored = restoreElements(result.elementSpecs || [], null);
+      if (restored.length === 0) return;
+
+      const current = api.getSceneElementsIncludingDeleted();
+      const nextElements = [...current, ...restored];
+      api.updateScene({ elements: nextElements });
+
+      const firstPage =
+        restored.find((el) => el.id === result.firstElementId) || restored[0];
+      if (firstPage) {
+        requestAnimationFrame(() => {
+          api.scrollToContent(firstPage, {
+            fitToViewport: false,
+            animate: true,
+            duration: 300,
+          });
+        });
+      }
+      setStatus(
+        langRef.current === "zh-CN"
+          ? `已导入 ${result.renderedCount} 页 PDF`
+          : `Imported ${result.renderedCount} PDF page(s)`
+      );
+    },
+    [api]
+  );
+
+  const handleStageDragOverCapture = useCallback((e) => {
+    if (readOnlyRef.current) return;
+    const items = Array.from(e.dataTransfer?.items || []);
+    const hasPdf = items.some(
+      (it) =>
+        it.kind === "file" &&
+        (it.type === "application/pdf" || it.type === "")
+    );
+    if (hasPdf) {
+      const files = Array.from(e.dataTransfer?.files || []);
+      if (files.length === 0 || files.some((f) => isPdfFile(f))) {
+        e.preventDefault();
+      }
+    }
+  }, []);
+
+  const handleStageDropCapture = useCallback((e) => {
+    if (readOnlyRef.current) return;
+    const files = Array.from(e.dataTransfer?.files || []);
+    const pdfFile = files.find((f) => isPdfFile(f));
+    if (pdfFile) {
+      e.preventDefault();
+      e.stopPropagation();
+      setPendingPdfFile(pdfFile);
+    }
+  }, []);
 
   // Persist sidebar state, sync Excalidraw viewport on toggle, and support Ctrl/Cmd+\ shortcut
   useEffect(() => {
@@ -1179,9 +1269,9 @@ function BoardCanvas({ id }) {
   );
 
   const handleSwitchBoard = useCallback(
-    async (nextBoardOrId) => {
+    async (nextBoardOrId, allBoards = null) => {
       await flushSave();
-      navigate(getBoardPath(nextBoardOrId));
+      navigate(getBoardPath(nextBoardOrId, allBoards));
     },
     [flushSave, navigate]
   );
@@ -1272,7 +1362,11 @@ function BoardCanvas({ id }) {
         onGoHome={handleGoHome}
       />
 
-      <div className="board-canvas-stage">
+      <div
+        className="board-canvas-stage"
+        onDragOverCapture={handleStageDragOverCapture}
+        onDropCapture={handleStageDropCapture}
+      >
         {(readOnly || deleted) && (
           <div className={`banner ${deleted ? "danger" : ""}`}>
             {deleted
@@ -1554,6 +1648,11 @@ function BoardCanvas({ id }) {
           <MainMenu.Item onSelect={() => fileInputRef.current?.click()}>
             {isZh ? "导入 .excalidraw 文件" : "Import .excalidraw file"}
           </MainMenu.Item>
+          {!readOnly && (
+            <MainMenu.Item onSelect={() => pdfInputRef.current?.click()}>
+              {isZh ? "导入 PDF 文件…" : "Import PDF file…"}
+            </MainMenu.Item>
+          )}
           <MainMenu.DefaultItems.SaveAsImage />
           <MainMenu.Separator />
           <MainMenu.DefaultItems.SearchMenu />
@@ -1666,13 +1765,42 @@ function BoardCanvas({ id }) {
         />
       )}
 
+      {pendingPdfFile && !readOnly && (() => {
+        const origin = getPdfInsertOrigin();
+        return (
+          <PdfImportModal
+            file={pendingPdfFile}
+            isZh={isZh}
+            isDark={isDark}
+            cjkFont={defaultFonts.cjkFontId}
+            fontFamily={defaultFonts.latinFontFamily}
+            startX={origin.startX}
+            startY={origin.startY}
+            mode="board"
+            onImported={handlePdfImported}
+            onClose={() => setPendingPdfFile(null)}
+          />
+        );
+      })()}
+
       <input
         ref={fileInputRef}
         type="file"
-        accept=".excalidraw,.json,application/json"
+        accept=".excalidraw,.json,.pdf,application/json,application/pdf"
         hidden
         onChange={(e) => {
           handleImport(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={pdfInputRef}
+        type="file"
+        accept=".pdf,application/pdf"
+        hidden
+        onChange={(e) => {
+          const picked = e.target.files?.[0];
+          if (picked) setPendingPdfFile(picked);
           e.target.value = "";
         }}
       />

@@ -352,6 +352,23 @@ function excalidrawCustomFontsPlugin() {
         );
       }
     }
+
+    // Copy self-hosted pdfjs-dist worker (.js for universal MIME safety), cmaps & standard_fonts
+    const pdfjsRoot = path.resolve(__dirname, "node_modules/pdfjs-dist");
+    const destPdfjs = path.resolve(__dirname, "public/pdfjs");
+    fs.mkdirSync(destPdfjs, { recursive: true });
+    const srcWorker = path.join(pdfjsRoot, "build/pdf.worker.min.mjs");
+    const dstWorker = path.join(destPdfjs, "pdf.worker.min.js");
+    if (fs.existsSync(srcWorker)) {
+      fs.copyFileSync(srcWorker, dstWorker);
+    }
+    for (const sub of ["cmaps", "standard_fonts"]) {
+      const srcDir = path.join(pdfjsRoot, sub);
+      const dstDir = path.join(destPdfjs, sub);
+      if (fs.existsSync(srcDir) && !fs.existsSync(dstDir)) {
+        fs.cpSync(srcDir, dstDir, { recursive: true, force: true });
+      }
+    }
   };
 
   return {
