@@ -31,13 +31,15 @@ function classifyLinePrefix(line) {
   return { kind: null, len: 0 };
 }
 
-export function applyBlockFormat(text, start, end, kind) {
+export function applyBlockFormat(text, start, end, kind, options = {}) {
+  const { force = false } = options;
   const { lineStart, lineEnd } = getLineBounds(text, start, end);
   const block = text.slice(lineStart, lineEnd);
   const lines = block.split("\n");
   const nonEmpty = lines.filter((l) => l.trim().length > 0);
   const targetLines = nonEmpty.length > 0 ? nonEmpty : lines;
 
+  const isNormal = kind === "normal";
   const targetPrefix = {
     h1: "# ",
     h2: "## ",
@@ -47,23 +49,25 @@ export function applyBlockFormat(text, start, end, kind) {
     task: "- [ ] ",
     quote: "> ",
   }[kind];
-  if (!targetPrefix) return { text, start, end };
+  if (!isNormal && !targetPrefix) return { text, start, end };
 
-  let mode = "set";
-  if (kind === "task") {
-    const allUnchecked = targetLines.every(
-      (l) => classifyLinePrefix(l).kind === "task-unchecked"
-    );
-    const allChecked = targetLines.every(
-      (l) => classifyLinePrefix(l).kind === "task-checked"
-    );
-    if (allUnchecked) mode = "check";
-    else if (allChecked) mode = "remove";
-  } else {
-    const allMatch = targetLines.every(
-      (l) => classifyLinePrefix(l).kind === kind
-    );
-    if (allMatch) mode = "remove";
+  let mode = isNormal ? "remove" : "set";
+  if (!isNormal && !force) {
+    if (kind === "task") {
+      const allUnchecked = targetLines.every(
+        (l) => classifyLinePrefix(l).kind === "task-unchecked"
+      );
+      const allChecked = targetLines.every(
+        (l) => classifyLinePrefix(l).kind === "task-checked"
+      );
+      if (allUnchecked) mode = "check";
+      else if (allChecked) mode = "remove";
+    } else {
+      const allMatch = targetLines.every(
+        (l) => classifyLinePrefix(l).kind === kind
+      );
+      if (allMatch) mode = "remove";
+    }
   }
 
   let firstDelta = 0;
@@ -556,7 +560,9 @@ export function applyFormatToWholeText(text, action) {
   if (!src) return src;
 
   if (action.type === "block") {
-    return applyBlockFormat(src, 0, src.length, action.kind).text;
+    return applyBlockFormat(src, 0, src.length, action.kind, {
+      force: Boolean(action.force),
+    }).text;
   }
   if (action.type === "clear") {
     return clearMarkdownFormatting(src, 0, src.length).text;

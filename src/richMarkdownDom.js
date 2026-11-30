@@ -536,10 +536,19 @@ export function getClosestCellEl(node, rootEl) {
   return null;
 }
 
-export function setLineBlockType(lineEl, targetBlock, { keepIndent = true, orderNum = 1 } = {}) {
+export function setLineBlockType(
+  lineEl,
+  targetBlock,
+  { keepIndent = true, orderNum = 1, force = false } = {}
+) {
   if (!lineEl) return;
   const prevBlock = lineEl.getAttribute("data-block") || "normal";
-  const nextBlock = prevBlock === targetBlock ? "normal" : targetBlock;
+  const nextBlock =
+    force || targetBlock === "normal"
+      ? targetBlock
+      : prevBlock === targetBlock
+        ? "normal"
+        : targetBlock;
   const prevIndent = parseInt(lineEl.getAttribute("data-indent") || "0", 10) || 0;
 
   // Preserve inner content cleanly when converting to/from task
@@ -1024,8 +1033,14 @@ export function applyDomRichAction(rootEl, action, { savedRange = null, tableOut
   if (action.type === "block") {
     const lines = getSelectedLines(rootEl, range);
     if (lines.length === 0) return false;
+    const isDirectSet = action.kind === "normal" || Boolean(action.force);
+    const targetKind = isDirectSet
+      ? action.kind
+      : lines.every((l) => (l.getAttribute("data-block") || "normal") === action.kind)
+        ? "normal"
+        : action.kind;
     for (const line of lines) {
-      setLineBlockType(line, action.kind);
+      setLineBlockType(line, targetKind, { force: true });
     }
     return true;
   }

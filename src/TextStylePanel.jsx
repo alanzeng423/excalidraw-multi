@@ -796,7 +796,7 @@ export default function TextStylePanel({
   const applyTextAction = useCallback(
     (action) => {
       if (readOnly) return;
-      if (action.type !== "clear" && !nativeMd) {
+      if (action.type !== "clear" && action.kind !== "normal" && !nativeMd) {
         onEnsureNativeMd?.();
       }
 
@@ -853,7 +853,9 @@ export default function TextStylePanel({
           const next = appendMarkdownTableCol(ta.value);
           res = { text: next, start: next.length, end: next.length };
         } else if (action.type === "block") {
-          res = applyBlockFormat(ta.value, clampedStart, clampedEnd, action.kind);
+          res = applyBlockFormat(ta.value, clampedStart, clampedEnd, action.kind, {
+            force: Boolean(action.force),
+          });
         } else if (action.type === "inline") {
           res = applyInlineFormat(ta.value, clampedStart, clampedEnd, action.kind);
         } else if (action.type === "color") {
@@ -1328,13 +1330,11 @@ export default function TextStylePanel({
                     className={`md-heading-opt ${isSelected ? "active" : ""}`}
                     onMouseDown={preventBlur}
                     onClick={() => {
-                      if (item.id === "normal") {
-                        if (isHeadingActive) {
-                          applyTextAction({ type: "block", kind: active.block });
-                        }
-                      } else if (active.block !== item.id) {
-                        applyTextAction({ type: "block", kind: item.id });
-                      }
+                      applyTextAction({
+                        type: "block",
+                        kind: item.id,
+                        force: true,
+                      });
                       setOpenPopover(null);
                     }}
                   >
