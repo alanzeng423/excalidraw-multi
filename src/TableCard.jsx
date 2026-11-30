@@ -137,13 +137,12 @@ function NativeGridOverlay({
     const tbl = tableElRef.current;
     if (!svg || !tbl) return;
 
-    const w = tbl.offsetWidth;
-    const h = tbl.offsetHeight;
+    const w = tbl.clientWidth || tbl.offsetWidth;
+    const h = tbl.clientHeight || tbl.offsetHeight;
     if (!w || !h) return;
 
-    svg.setAttribute("width", String(w));
-    svg.setAttribute("height", String(h));
     svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    svg.setAttribute("preserveAspectRatio", "none");
     svg.replaceChildren();
 
     const R = table.rows.length;
@@ -173,7 +172,7 @@ function NativeGridOverlay({
       isDark && (rawStroke === "#1e1e1e" || rawStroke === "#000000")
         ? "#d4d4e0"
         : rawStroke;
-    const baseWidth = Math.max(1, Math.min(3.5, (element.strokeWidth || 1.5) * 0.72));
+    const baseWidth = Math.max(1.6, Math.min(4.2, (element.strokeWidth || 1.5) * 1.15));
     const roughness = Number.isFinite(element.roughness) ? element.roughness : 1;
     const strokeDash =
       element.strokeStyle === "dashed"
@@ -186,13 +185,13 @@ function NativeGridOverlay({
     const seed = (element.seed || 1) + 73;
 
     const drawSegment = (x1, y1, x2, y2, emphasized = false) => {
-      const sw = emphasized ? Math.max(1.5, baseWidth * 1.25) : baseWidth;
+      const sw = emphasized ? Math.max(2.2, baseWidth * 1.28) : baseWidth;
       if (rc) {
         const node = rc.line(x1, y1, x2, y2, {
           stroke: strokeColor,
           strokeWidth: sw,
-          roughness: roughness * 0.72,
-          bowing: 0.7,
+          roughness: roughness * 0.68,
+          bowing: 0.65,
           seed,
           strokeLineDash: strokeDash,
           disableMultiStroke: true,
@@ -206,7 +205,7 @@ function NativeGridOverlay({
         line.setAttribute("y2", String(y2));
         line.setAttribute("stroke", strokeColor);
         line.setAttribute("stroke-width", String(sw));
-        line.setAttribute("stroke-opacity", emphasized ? "0.9" : "0.72");
+        line.setAttribute("stroke-opacity", emphasized ? "0.95" : "0.86");
         if (strokeDash) line.setAttribute("stroke-dasharray", strokeDash.join(" "));
         svg.appendChild(line);
       }
@@ -342,13 +341,30 @@ export default function TableCard({
     }
   }, [table.rows.length, table.colWidths.length, editingCell, range]);
 
-  // Observe table box resizing to redraw native SVG grid lines smoothly
+  // Observe table box resizing to redraw native SVG grid lines smoothly without feedback jitter
   useEffect(() => {
     const tbl = tableElRef.current;
     if (!tbl || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => setLayoutTick((n) => n + 1));
+    let rafId = 0;
+    let lastW = tbl.clientWidth;
+    let lastH = tbl.clientHeight;
+    const ro = new ResizeObserver(() => {
+      const nextW = tbl.clientWidth;
+      const nextH = tbl.clientHeight;
+      if (Math.abs(nextW - lastW) < 1 && Math.abs(nextH - lastH) < 1) return;
+      lastW = nextW;
+      lastH = nextH;
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        setLayoutTick((n) => n + 1);
+      });
+    });
     ro.observe(tbl);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, []);
 
   // Hydrate & focus live WYSIWYG cell editor when entering cell edit mode

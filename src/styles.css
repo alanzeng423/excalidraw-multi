@@ -3306,7 +3306,9 @@ body.is-marquee-selecting * {
   min-height: 0;
   display: flex;
   align-items: stretch;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .table-grid-layer {
@@ -3316,14 +3318,18 @@ body.is-marquee-selecting * {
   min-height: 100%;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .table-grid-svg {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
   pointer-events: none;
   z-index: 3;
-  overflow: visible;
+  overflow: hidden;
 }
 
 .native-canvas-table {
