@@ -1172,7 +1172,7 @@ export default function TextStylePanel({
               </button>
             </legend>
 
-            <div className="md-style-btn-grid">
+            <div className="md-style-btn-grid cols-7">
               <button
                 type="button"
                 className={`md-style-btn ${active.block === "h1" ? "active" : ""}`}
@@ -1203,7 +1203,7 @@ export default function TextStylePanel({
               <button
                 type="button"
                 className={`md-style-btn ${active.block === "bullet" ? "active" : ""}`}
-                title={isZh ? "无序列表 (- )" : "Bullet list (- )"}
+                title={isZh ? "无序列表 (- ) · Tab 缩进" : "Bullet list (- ) · Tab to indent"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTextAction({ type: "block", kind: "bullet" })}
               >
@@ -1211,8 +1211,17 @@ export default function TextStylePanel({
               </button>
               <button
                 type="button"
+                className={`md-style-btn ${active.block === "ordered" ? "active" : ""}`}
+                title={isZh ? "有序列表 (1. ) · Tab 缩进" : "Ordered list (1. ) · Tab to indent"}
+                onMouseDown={preventBlur}
+                onClick={() => applyTextAction({ type: "block", kind: "ordered" })}
+              >
+                1.
+              </button>
+              <button
+                type="button"
                 className={`md-style-btn ${active.block === "task" ? "active" : ""}`}
-                title={isZh ? "待办清单 (- [ ] )" : "Checklist (- [ ] )"}
+                title={isZh ? "待办清单 (- [ ] ) · Tab 缩进" : "Checklist (- [ ] ) · Tab to indent"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTextAction({ type: "block", kind: "task" })}
               >

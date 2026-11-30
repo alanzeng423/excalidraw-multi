@@ -2,19 +2,23 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 import { normalizeCodeLang } from "./codeHighlight";
 import {
+  LIST_BLOCK_KINDS,
   appendColToLiveTable,
   appendRowToLiveTable,
   applyDomRichAction,
+  applyLineIndent,
   buildLiveCodeBlockHtml,
   detectActiveDomFormats,
   domToMarkdown,
   focusCodeBlockInput,
   getClosestCellEl,
   getClosestLineEl,
+  indentListLines,
   markdownToHtml,
   placeCaretIn,
   readCodeBlockValue,
   renderCodePreHtml,
+  renumberOrderedLists,
   setLineBlockType,
   tryLiveMarkdownRule,
 } from "./richMarkdownDom";
@@ -52,18 +56,17 @@ function splitContainerAtRange(container, range) {
   return frag;
 }
 
-function makeLineDiv(blockKind, indent = 0, fragment = null) {
+function makeLineDiv(blockKind, indent = 0, fragment = null, orderNum = 1) {
   const div = document.createElement("div");
   div.className = "md-live-line";
   div.setAttribute("data-block", blockKind);
-  if (indent > 0 && (blockKind === "bullet" || blockKind === "task")) {
-    div.setAttribute("data-indent", String(indent));
-    div.style.paddingLeft = `${indent * 1.1}em`;
-  }
 
   let bodyTarget = div;
   if (blockKind === "bullet") {
     div.classList.add("md-live-bullet");
+  } else if (blockKind === "ordered") {
+    div.classList.add("md-live-ordered");
+    div.setAttribute("data-order", String(Math.max(1, orderNum || 1)));
   } else if (blockKind === "quote") {
     div.classList.add("md-live-quote");
   } else if (blockKind === "task") {
@@ -81,6 +84,8 @@ function makeLineDiv(blockKind, indent = 0, fragment = null) {
     div.appendChild(body);
     bodyTarget = body;
   }
+
+  applyLineIndent(div, LIST_BLOCK_KINDS.has(blockKind) ? indent : 0);
 
   if (fragment && fragment.childNodes.length > 0) {
     bodyTarget.appendChild(fragment);
@@ -122,6 +127,56 @@ export default function LiveMarkdownEditor({
     if (globalThis.__EXCALIDRAW_MD__) {
       globalThis.__EXCALIDRAW_MD__.liveEdit = Boolean(nativeMd && !readOnly);
     }
+  }, [nativeMd, readOnly]);
+
+  // Also support Tab / Shift+Tab list indentation in Excalidraw's raw textarea when nativeMd is OFF
+  useEffect(() => {
+    if (nativeMd || readOnly) return;
+    const onRawKeyDown = (e) => {
+      if (e.key !== "Tab" || e.isComposing || e.keyCode === 229) return;
+      const ta = e.target;
+      if (!(ta instanceof HTMLTextAreaElement) || !ta.classList.contains("excalidraw-wysiwyg")) {
+        return;
+      }
+      const val = ta.value || "";
+      const selStart = ta.selectionStart ?? 0;
+      const selEnd = ta.selectionEnd ?? selStart;
+      const blockStart = val.lastIndexOf("\n", Math.max(0, selStart - 1)) + 1;
+      const searchFrom = selEnd > selStart && val[selEnd - 1] === "\n" ? selEnd - 1 : selEnd;
+      const nlAfter = val.indexOf("\n", searchFrom);
+      const blockEnd = nlAfter === -1 ? val.length : nlAfter;
+      const lines = val.slice(blockStart, blockEnd).split("\n");
+      const listRe = /^(\s*)([-*+]|\d+\.)\s/;
+      if (!lines.some((l) => listRe.test(l))) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      let firstDelta = 0;
+      let totalDelta = 0;
+      const nextLines = lines.map((line, i) => {
+        if (!listRe.test(line)) return line;
+        let next = line;
+        if (e.shiftKey) {
+          if (line.startsWith("  ")) next = line.slice(2);
+          else if (line.startsWith("\t") || line.startsWith(" ")) next = line.slice(1);
+        } else {
+          next = `  ${line}`;
+        }
+        const d = next.length - line.length;
+        if (i === 0) firstDelta = d;
+        totalDelta += d;
+        return next;
+      });
+      const nextVal = val.slice(0, blockStart) + nextLines.join("\n") + val.slice(blockEnd);
+      ta.value = nextVal;
+      const nextStart = Math.max(blockStart, selStart + firstDelta);
+      const nextEnd = Math.max(nextStart, selEnd + totalDelta);
+      ta.setSelectionRange(nextStart, nextEnd);
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    window.addEventListener("keydown", onRawKeyDown, true);
+    return () => window.removeEventListener("keydown", onRawKeyDown, true);
   }, [nativeMd, readOnly]);
 
   // Detect textarea.excalidraw-wysiwyg mount / unmount
@@ -231,6 +286,8 @@ export default function LiveMarkdownEditor({
 
     const editor = editorRef.current;
     if (editor && hydratedTaRef.current !== taEl) {
+      // Suppress any residual keypress/beforeinput from pressing Enter on a selected text box to open edit mode
+      suppressEnterUntilRef.current = performance.now() + 140;
       const initialText = taEl.value ?? editingEl?.originalText ?? editingEl?.text ?? "";
       editor.innerHTML = markdownToHtml(initialText, {
         tableOuterBorder: tableOuterBorderRef.current,
@@ -549,17 +606,13 @@ export default function LiveMarkdownEditor({
     };
 
     const onNativeBeforeInput = (e) => {
-      const target = e.target;
       if (
         performance.now() < suppressEnterUntilRef.current &&
-        target instanceof HTMLTextAreaElement &&
-        target.getAttribute("data-cb-input") === "1" &&
         (e.inputType === "insertLineBreak" ||
           e.inputType === "insertParagraph" ||
           e.data === "\n" ||
           e.data === "\r")
       ) {
-        suppressEnterUntilRef.current = 0;
         e.preventDefault();
         e.stopPropagation();
       }
@@ -712,6 +765,7 @@ export default function LiveMarkdownEditor({
 
         if (e.key === "Enter" && !e.shiftKey) {
           e.preventDefault();
+          suppressEnterUntilRef.current = performance.now() + 100;
           if (rIdx + 1 < rows.length) {
             const targetCell = rows[rIdx + 1].children[cIdx] || rows[rIdx + 1].children[0];
             placeCaretIn(targetCell, false);
@@ -760,8 +814,33 @@ export default function LiveMarkdownEditor({
           ? lineEl.querySelector(".md-live-task-body") || lineEl
           : lineEl;
 
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const delta = e.shiftKey ? -1 : 1;
+        if (indentListLines(editor, range, delta)) {
+          syncToTextarea();
+          emitFormats();
+          return;
+        }
+        // On non-list lines, keep focus inside editor instead of tabbing away
+        if (!e.shiftKey) {
+          if (!range.collapsed) range.deleteContents();
+          const sp = document.createTextNode("  ");
+          range.insertNode(sp);
+          const next = document.createRange();
+          next.setStart(sp, sp.nodeValue.length);
+          next.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(next);
+          syncToTextarea();
+          emitFormats();
+        }
+        return;
+      }
+
       if (e.key === "Enter") {
         e.preventDefault();
+        suppressEnterUntilRef.current = performance.now() + 100;
 
         // Live fenced code block shortcut on Enter: ``` or ```py + Enter
         const rawLineText = contentHost.textContent.replace(/\u200B/g, "").trim();
@@ -783,27 +862,36 @@ export default function LiveMarkdownEditor({
           range.deleteContents();
         }
         const isEmpty = rawLineText.length === 0;
+        const curIndent = parseInt(lineEl.getAttribute("data-indent") || "0", 10) || 0;
 
-        if (
-          isEmpty &&
-          (blockKind === "bullet" || blockKind === "task" || blockKind === "quote")
-        ) {
-          setLineBlockType(lineEl, "normal");
+        if (isEmpty && (LIST_BLOCK_KINDS.has(blockKind) || blockKind === "quote")) {
+          if (LIST_BLOCK_KINDS.has(blockKind) && curIndent > 0) {
+            // Outdent one level first on empty nested list item
+            applyLineIndent(lineEl, curIndent - 1);
+            renumberOrderedLists(editor);
+            placeCaretIn(contentHost, true);
+          } else {
+            setLineBlockType(lineEl, "normal");
+            renumberOrderedLists(editor);
+          }
           syncToTextarea();
           emitFormats();
           return;
         }
 
         const tailFrag = splitContainerAtRange(contentHost, range);
-        const nextKind =
-          blockKind === "bullet" || blockKind === "task" ? blockKind : "normal";
-        const indent = parseInt(lineEl.getAttribute("data-indent") || "0", 10) || 0;
+        const nextKind = LIST_BLOCK_KINDS.has(blockKind) ? blockKind : "normal";
+        const curOrder = parseInt(lineEl.getAttribute("data-order") || "1", 10) || 1;
         const { lineEl: nextLine, caretTarget } = makeLineDiv(
           nextKind,
-          indent,
-          tailFrag
+          curIndent,
+          tailFrag,
+          nextKind === "ordered" ? curOrder + 1 : 1
         );
         lineEl.insertAdjacentElement("afterend", nextLine);
+        if (nextKind === "ordered") {
+          renumberOrderedLists(editor);
+        }
         placeCaretIn(caretTarget, true);
         syncToTextarea();
         emitFormats();
@@ -813,8 +901,16 @@ export default function LiveMarkdownEditor({
       if (e.key === "Backspace" && range.collapsed) {
         if (blockKind !== "normal" && isCaretAtStartOf(contentHost, range)) {
           e.preventDefault();
-          setLineBlockType(lineEl, "normal");
-          placeCaretIn(lineEl, true);
+          const curIndent = parseInt(lineEl.getAttribute("data-indent") || "0", 10) || 0;
+          if (LIST_BLOCK_KINDS.has(blockKind) && curIndent > 0) {
+            applyLineIndent(lineEl, curIndent - 1);
+            renumberOrderedLists(editor);
+            placeCaretIn(contentHost, true);
+          } else {
+            setLineBlockType(lineEl, "normal");
+            renumberOrderedLists(editor);
+            placeCaretIn(lineEl, true);
+          }
           syncToTextarea();
           emitFormats();
           return;

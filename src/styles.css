@@ -1478,15 +1478,15 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   height: 28px;
-  padding: 0 9px;
+  padding: 0 7px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
   color: var(--text-primary);
   font-family: var(--font-ui);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
@@ -1537,20 +1537,20 @@ body {
 .topbar-divider {
   width: 1px;
   height: 16px;
-  margin: 0 3px;
+  margin: 0 2px;
   background: var(--border-subtle);
   flex-shrink: 0;
 }
 
 .topbar-title-input {
-  width: clamp(88px, 11vw, 144px);
+  width: clamp(68px, 7.5vw, 120px);
   height: 28px;
-  padding: 0 7px;
+  padding: 0 6px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--text-primary);
   transition: background-color 0.12s, border-color 0.12s;
@@ -1567,10 +1567,16 @@ body {
 }
 
 .topbar-status {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-muted);
-  padding: 0 5px 0 2px;
+  padding: 0 4px 0 1px;
   white-space: nowrap;
+}
+
+@media (max-width: 1440px) {
+  .topbar-status {
+    display: none;
+  }
 }
 
 .excalidraw.theme--dark .board-topbar-island {
@@ -2546,6 +2552,10 @@ body {
   width: 100%;
 }
 
+.md-style-btn-grid.cols-7 {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
 .md-style-btn {
   min-width: 0;
   height: 26px;
@@ -3205,15 +3215,39 @@ body {
 }
 
 .md-live-bullet {
-  padding-left: 0.9em;
+  padding-left: calc(var(--md-indent, 0) * 1.15em + 0.9em);
 }
 
 .md-live-bullet::before {
   content: "•";
   position: absolute;
-  left: 0.22em;
+  left: calc(var(--md-indent, 0) * 1.15em + 0.22em);
   top: 0;
   font-weight: 700;
+  pointer-events: none;
+}
+
+.md-live-bullet[data-indent="1"]::before,
+.md-live-bullet[data-indent="4"]::before {
+  content: "◦";
+}
+
+.md-live-bullet[data-indent="2"]::before,
+.md-live-bullet[data-indent="5"]::before {
+  content: "▪";
+  font-size: 0.78em;
+  top: 0.14em;
+}
+
+.md-live-ordered {
+  padding-left: calc(var(--md-indent, 0) * 1.15em + 1.45em);
+}
+
+.md-live-ordered::before {
+  content: attr(data-order) ".";
+  position: absolute;
+  left: calc(var(--md-indent, 0) * 1.15em);
+  top: 0;
   pointer-events: none;
 }
 
@@ -3221,6 +3255,7 @@ body {
   display: flex;
   align-items: baseline;
   gap: 0.4em;
+  padding-left: calc(var(--md-indent, 0) * 1.15em);
 }
 
 .md-live-check {

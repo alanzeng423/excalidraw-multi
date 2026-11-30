@@ -167,9 +167,71 @@ export function createBlankLiveTableHtml(opts = {}) {
   return buildLiveTableHtml(emptyBlock, opts);
 }
 
+export const MAX_LIST_INDENT = 6;
+export const LIST_BLOCK_KINDS = new Set(["bullet", "ordered", "task"]);
+
+export function applyLineIndent(lineEl, indent) {
+  if (!lineEl) return 0;
+  const clamped = Math.max(0, Math.min(MAX_LIST_INDENT, parseInt(indent, 10) || 0));
+  const block = lineEl.getAttribute("data-block") || "normal";
+  if (LIST_BLOCK_KINDS.has(block)) {
+    lineEl.setAttribute("data-indent", String(clamped));
+    lineEl.style.setProperty("--md-indent", String(clamped));
+    lineEl.style.removeProperty("padding-left");
+  } else {
+    lineEl.removeAttribute("data-indent");
+    lineEl.style.removeProperty("--md-indent");
+    lineEl.style.removeProperty("padding-left");
+  }
+  return clamped;
+}
+
+/**
+ * Recomputes sequential numbering for ordered list runs per nesting level.
+ * E.g.:
+ *   1. A
+ *     1. B
+ *     2. C
+ *   2. D
+ */
+export function renumberOrderedLists(rootEl) {
+  if (!rootEl) return;
+  const counters = new Map(); // indentLevel -> current counter
+
+  const resetDeeperThan = (level) => {
+    for (const k of Array.from(counters.keys())) {
+      if (k > level) counters.delete(k);
+    }
+  };
+
+  for (const child of rootEl.children) {
+    if (!child.classList?.contains("md-live-line")) {
+      counters.clear();
+      continue;
+    }
+    const block = child.getAttribute("data-block") || "normal";
+    if (!LIST_BLOCK_KINDS.has(block)) {
+      counters.clear();
+      continue;
+    }
+    const indent = Math.max(0, parseInt(child.getAttribute("data-indent") || "0", 10) || 0);
+    if (block === "ordered") {
+      resetDeeperThan(indent);
+      const nextNum = (counters.get(indent) || 0) + 1;
+      counters.set(indent, nextNum);
+      child.setAttribute("data-order", String(nextNum));
+    } else {
+      // Bullet/task at this indent resets ordered lists at same or deeper indent
+      for (const k of Array.from(counters.keys())) {
+        if (k >= indent) counters.delete(k);
+      }
+    }
+  }
+}
+
 function blockLineToHtml(parsed) {
-  const indent = parsed.indent || 0;
-  const indentStyle = indent > 0 ? ` style="padding-left:${indent * 1.1}em"` : "";
+  const indent = Math.max(0, Math.min(MAX_LIST_INDENT, parsed.indent || 0));
+  const indentStyle = indent > 0 ? ` style="--md-indent:${indent}"` : "";
 
   if (parsed.kind === "heading") {
     const inner = spansToHtml(parsed.spans, { stripBaseBold: true }) || "<br>";
@@ -182,6 +244,11 @@ function blockLineToHtml(parsed) {
   if (parsed.kind === "bullet") {
     const inner = spansToHtml(parsed.spans) || "<br>";
     return `<div class="md-live-line md-live-bullet" data-block="bullet" data-indent="${indent}"${indentStyle}>${inner}</div>`;
+  }
+  if (parsed.kind === "ordered") {
+    const num = Math.max(1, parsed.orderNum || 1);
+    const inner = spansToHtml(parsed.spans) || "<br>";
+    return `<div class="md-live-line md-live-ordered" data-block="ordered" data-order="${num}" data-indent="${indent}"${indentStyle}>${inner}</div>`;
   }
   if (parsed.kind === "task") {
     const checked = parsed.prefixType === "task-checked" ? "1" : "0";
@@ -360,6 +427,10 @@ function serializeLineElement(el) {
   if (block === "bullet") {
     return `${indentStr}- ${serializeInlineChildren(el)}`;
   }
+  if (block === "ordered") {
+    const orderNum = Math.max(1, parseInt(el.getAttribute?.("data-order") || "1", 10) || 1);
+    return `${indentStr}${orderNum}. ${serializeInlineChildren(el)}`;
+  }
   if (block === "task") {
     const checked = el.getAttribute("data-checked") === "1";
     const bodyEl = el.querySelector?.(".md-live-task-body") || el;
@@ -465,10 +536,11 @@ export function getClosestCellEl(node, rootEl) {
   return null;
 }
 
-export function setLineBlockType(lineEl, targetBlock) {
+export function setLineBlockType(lineEl, targetBlock, { keepIndent = true, orderNum = 1 } = {}) {
   if (!lineEl) return;
   const prevBlock = lineEl.getAttribute("data-block") || "normal";
   const nextBlock = prevBlock === targetBlock ? "normal" : targetBlock;
+  const prevIndent = parseInt(lineEl.getAttribute("data-indent") || "0", 10) || 0;
 
   // Preserve inner content cleanly when converting to/from task
   let bodyHtml = "";
@@ -482,6 +554,7 @@ export function setLineBlockType(lineEl, targetBlock) {
 
   lineEl.className = "md-live-line";
   lineEl.removeAttribute("data-checked");
+  lineEl.removeAttribute("data-order");
   lineEl.setAttribute("data-block", nextBlock);
 
   if (nextBlock === "h1" || nextBlock === "h2" || nextBlock === "h3") {
@@ -493,6 +566,10 @@ export function setLineBlockType(lineEl, targetBlock) {
   } else if (nextBlock === "bullet") {
     lineEl.classList.add("md-live-bullet");
     lineEl.innerHTML = bodyHtml;
+  } else if (nextBlock === "ordered") {
+    lineEl.classList.add("md-live-ordered");
+    lineEl.setAttribute("data-order", String(Math.max(1, orderNum || 1)));
+    lineEl.innerHTML = bodyHtml;
   } else if (nextBlock === "task") {
     lineEl.classList.add("md-live-task");
     lineEl.setAttribute("data-checked", "0");
@@ -503,9 +580,36 @@ export function setLineBlockType(lineEl, targetBlock) {
     lineEl.innerHTML = bodyHtml;
   }
 
+  applyLineIndent(lineEl, keepIndent && LIST_BLOCK_KINDS.has(nextBlock) ? prevIndent : 0);
+  if (lineEl.parentElement) {
+    renumberOrderedLists(lineEl.parentElement);
+  }
+
   const caretTarget =
     nextBlock === "task" ? lineEl.querySelector(".md-live-task-body") : lineEl;
   placeCaretIn(caretTarget, false);
+}
+
+/**
+ * Adjusts indentation (delta = +1 for Tab, -1 for Shift+Tab) across all
+ * selected list lines (bullet, ordered, task) and renumbers ordered lists.
+ * Returns true if at least one list line was targeted.
+ */
+export function indentListLines(rootEl, range, delta) {
+  if (!rootEl || !range) return false;
+  const lines = getSelectedLines(rootEl, range);
+  const listLines = lines.filter((l) =>
+    LIST_BLOCK_KINDS.has(l.getAttribute("data-block") || "normal")
+  );
+  if (listLines.length === 0) return false;
+
+  for (const line of listLines) {
+    const cur = parseInt(line.getAttribute("data-indent") || "0", 10) || 0;
+    const next = Math.max(0, Math.min(MAX_LIST_INDENT, cur + delta));
+    applyLineIndent(line, next);
+  }
+  renumberOrderedLists(rootEl);
+  return true;
 }
 
 /**
@@ -555,6 +659,7 @@ export function tryLiveMarkdownRule(rootEl) {
       { re: /^[-*+]\s\[([ xX])\]\s$/, kind: "task" },
       { re: /^\[([ xX]?)\]\s$/, kind: "task" },
       { re: /^[-*+]\s$/, kind: "bullet" },
+      { re: /^(\d+)\.\s$/, kind: "ordered" },
     ];
 
     for (const rule of blockRules) {
@@ -563,7 +668,9 @@ export function tryLiveMarkdownRule(rootEl) {
         // Delete the prefix characters
         preRange.deleteContents();
         if (!lineEl.innerHTML) lineEl.innerHTML = "<br>";
-        setLineBlockType(lineEl, rule.kind);
+        setLineBlockType(lineEl, rule.kind, {
+          orderNum: rule.kind === "ordered" ? parseInt(m[1], 10) || 1 : 1,
+        });
         if (rule.kind === "task" && m[1] && m[1].toLowerCase() === "x") {
           lineEl.setAttribute("data-checked", "1");
           const chk = lineEl.querySelector(".md-live-check");

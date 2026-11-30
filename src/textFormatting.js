@@ -1,4 +1,4 @@
-const BLOCK_PREFIX_RE = /^(#{1,3}\s+|>\s?|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+)/;
+const BLOCK_PREFIX_RE = /^(#{1,3}\s+|>\s?|\s*[-*+]\s+\[[ xX]\]\s+|\s*[-*+]\s+|\s*\d+\.\s+)/;
 const COLOR_OPEN_RE = /\{(c|color):([a-zA-Z]+|#[0-9a-fA-F]{3,8})\}$/;
 const COLOR_CLOSE_RE = /^\{\/(c|color)\}/;
 const BG_OPEN_RE = /\{(bg|hl):([a-zA-Z]+|#[0-9a-fA-F]{3,8})\}$/;
@@ -24,6 +24,8 @@ function classifyLinePrefix(line) {
   }
   const bullet = line.match(/^(\s*[-*+]\s+)/);
   if (bullet) return { kind: "bullet", len: bullet[0].length };
+  const ordered = line.match(/^(\s*\d+\.\s+)/);
+  if (ordered) return { kind: "ordered", len: ordered[0].length };
   const quote = line.match(/^(>\s?)/);
   if (quote) return { kind: "quote", len: quote[0].length };
   return { kind: null, len: 0 };
@@ -41,6 +43,7 @@ export function applyBlockFormat(text, start, end, kind) {
     h2: "## ",
     h3: "### ",
     bullet: "- ",
+    ordered: "1. ",
     task: "- [ ] ",
     quote: "> ",
   }[kind];
@@ -65,6 +68,7 @@ export function applyBlockFormat(text, start, end, kind) {
 
   let firstDelta = 0;
   let totalDelta = 0;
+  let orderCounter = 0;
   const nextLines = lines.map((line, idx) => {
     if (nonEmpty.length > 0 && line.trim().length === 0) return line;
     const prev = classifyLinePrefix(line);
@@ -74,6 +78,9 @@ export function applyBlockFormat(text, start, end, kind) {
       nextLine = body;
     } else if (mode === "check") {
       nextLine = `- [x] ${body}`;
+    } else if (kind === "ordered") {
+      orderCounter += 1;
+      nextLine = `${orderCounter}. ${body}`;
     } else {
       nextLine = `${targetPrefix}${body}`;
     }

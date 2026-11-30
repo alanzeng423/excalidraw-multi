@@ -380,6 +380,12 @@ export function parseInlineSpans(input, baseStyle = {}) {
   return spans;
 }
 
+function computeIndentLevel(leadingWhitespace) {
+  if (!leadingWhitespace) return 0;
+  const expanded = leadingWhitespace.replace(/\t/g, "  ");
+  return Math.min(6, Math.floor(expanded.length / 2));
+}
+
 export function parseMarkdownLine(rawLine, inheritedStyle = {}) {
   const line = String(rawLine ?? "");
 
@@ -421,10 +427,10 @@ export function parseMarkdownLine(rawLine, inheritedStyle = {}) {
     };
   }
 
-  // Task list: - [ ] / - [x] (with optional leading spaces)
+  // Task list: - [ ] / - [x] (with optional leading spaces/tabs)
   const task = line.match(/^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$/);
   if (task) {
-    const indentLevel = Math.floor(task[1].length / 2);
+    const indentLevel = computeIndentLevel(task[1]);
     return {
       kind: "task",
       scale: 1,
@@ -434,16 +440,31 @@ export function parseMarkdownLine(rawLine, inheritedStyle = {}) {
     };
   }
 
-  // Unordered list: - ... / * ...
+  // Unordered list: - ... / * ... / + ...
   const bullet = line.match(/^(\s*)[-*+]\s+(.*)$/);
   if (bullet) {
-    const indentLevel = Math.floor(bullet[1].length / 2);
+    const indentLevel = computeIndentLevel(bullet[1]);
     return {
       kind: "bullet",
       scale: 1,
       indent: indentLevel,
       prefixType: "bullet",
       spans: parseInlineSpans(bullet[2], inheritedStyle),
+    };
+  }
+
+  // Ordered list: 1. ... / 2. ... (with optional leading spaces/tabs)
+  const ordered = line.match(/^(\s*)(\d+)\.\s+(.*)$/);
+  if (ordered) {
+    const indentLevel = computeIndentLevel(ordered[1]);
+    const orderNum = Math.max(1, parseInt(ordered[2], 10) || 1);
+    return {
+      kind: "ordered",
+      scale: 1,
+      indent: indentLevel,
+      orderNum,
+      prefixType: "ordered",
+      spans: parseInlineSpans(ordered[3], inheritedStyle),
     };
   }
 
@@ -827,10 +848,24 @@ function measureMarkdownTable(ctx, block, fontSize, fontFamily, lineHeightPx) {
   return { colWidths, cellMetrics, rowH, padX, marginY, totalWidth, totalHeight };
 }
 
-function getPrefixWidth(parsed, fontSize) {
-  const indentPx = (parsed.indent || 0) * fontSize * 0.9;
+const LIST_INDENT_STEP_EM = 1.15;
+
+function getOrderedPrefixWidth(parsed, fontSize, ctx, fontFamily) {
+  const label = `${parsed.orderNum || 1}.`;
+  if (ctx && fontFamily) {
+    ctx.font = buildCtxFont(fontSize, fontFamily, {});
+    return Math.max(fontSize * 1.25, ctx.measureText(label).width + fontSize * 0.34);
+  }
+  return Math.max(fontSize * 1.25, label.length * fontSize * 0.62 + fontSize * 0.34);
+}
+
+function getPrefixWidth(parsed, fontSize, ctx = null, fontFamily = null) {
+  const indentPx = (parsed.indent || 0) * fontSize * LIST_INDENT_STEP_EM;
   if (parsed.prefixType === "quote") return indentPx + fontSize * 0.72;
   if (parsed.prefixType === "bullet") return indentPx + fontSize * 0.9;
+  if (parsed.prefixType === "ordered") {
+    return indentPx + getOrderedPrefixWidth(parsed, fontSize, ctx, fontFamily);
+  }
   if (
     parsed.prefixType === "task-unchecked" ||
     parsed.prefixType === "task-checked"
@@ -842,7 +877,7 @@ function getPrefixWidth(parsed, fontSize) {
 
 function measureParsedLine(ctx, parsed, baseFontSize, fontFamily) {
   const fontSize = baseFontSize * parsed.scale;
-  const prefixWidth = getPrefixWidth(parsed, fontSize);
+  const prefixWidth = getPrefixWidth(parsed, fontSize, ctx, fontFamily);
   const { totalWidth, spanMetrics } = measureSpansList(
     ctx,
     parsed.spans,
@@ -1238,7 +1273,8 @@ function drawCanvasText(ctx, element, rawLines, opts) {
 
     ctx.save();
     ctx.textAlign = "left";
-    const indentPx = (parsed.indent || 0) * fontSize * 0.9;
+    const indentLevel = parsed.indent || 0;
+    const indentPx = indentLevel * fontSize * LIST_INDENT_STEP_EM;
 
     // Draw block prefix decoration
     if (parsed.prefixType === "quote") {
@@ -1253,16 +1289,32 @@ function drawCanvasText(ctx, element, rawLines, opts) {
       );
       ctx.fill();
     } else if (parsed.prefixType === "bullet") {
+      const cx = startX + indentPx + fontSize * 0.36;
+      const cy = baselineY - fontSize * 0.3;
+      const r = Math.max(2, fontSize * 0.14);
+      if (indentLevel % 3 === 1) {
+        // Level 1: hollow circle ◦
+        ctx.strokeStyle = element.strokeColor;
+        ctx.lineWidth = Math.max(1.2, fontSize * 0.075);
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 1.05, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (indentLevel % 3 === 2) {
+        // Level 2: small square ▪
+        const sq = r * 1.75;
+        ctx.fillStyle = element.strokeColor;
+        ctx.fillRect(cx - sq / 2, cy - sq / 2, sq, sq);
+      } else {
+        // Level 0: solid dot •
+        ctx.fillStyle = element.strokeColor;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (parsed.prefixType === "ordered") {
+      ctx.font = buildCtxFont(fontSize, fontFamilyStr, {});
       ctx.fillStyle = element.strokeColor;
-      ctx.beginPath();
-      ctx.arc(
-        startX + indentPx + fontSize * 0.36,
-        baselineY - fontSize * 0.3,
-        Math.max(2, fontSize * 0.14),
-        0,
-        Math.PI * 2
-      );
-      ctx.fill();
+      ctx.fillText(`${parsed.orderNum || 1}.`, startX + indentPx, baselineY);
     } else if (
       parsed.prefixType === "task-unchecked" ||
       parsed.prefixType === "task-checked"
@@ -1649,7 +1701,8 @@ function appendSvgText(doc, svgNS, group, element, rawLines, opts) {
       startX = element.width - totalWidth;
     }
 
-    const indentPx = (parsed.indent || 0) * fontSize * 0.9;
+    const indentLevel = parsed.indent || 0;
+    const indentPx = indentLevel * fontSize * LIST_INDENT_STEP_EM;
 
     if (parsed.prefixType === "quote") {
       const bar = doc.createElementNS(svgNS, "rect");
@@ -1661,12 +1714,46 @@ function appendSvgText(doc, svgNS, group, element, rawLines, opts) {
       bar.setAttribute("fill", accentFill);
       group.appendChild(bar);
     } else if (parsed.prefixType === "bullet") {
-      const dot = doc.createElementNS(svgNS, "circle");
-      dot.setAttribute("cx", String(startX + indentPx + fontSize * 0.36));
-      dot.setAttribute("cy", String(baselineY - fontSize * 0.3));
-      dot.setAttribute("r", String(Math.max(2, fontSize * 0.14)));
-      dot.setAttribute("fill", element.strokeColor);
-      group.appendChild(dot);
+      const cx = startX + indentPx + fontSize * 0.36;
+      const cy = baselineY - fontSize * 0.3;
+      const r = Math.max(2, fontSize * 0.14);
+      if (indentLevel % 3 === 1) {
+        const ring = doc.createElementNS(svgNS, "circle");
+        ring.setAttribute("cx", String(cx));
+        ring.setAttribute("cy", String(cy));
+        ring.setAttribute("r", String(r * 1.05));
+        ring.setAttribute("fill", "none");
+        ring.setAttribute("stroke", element.strokeColor);
+        ring.setAttribute("stroke-width", String(Math.max(1.2, fontSize * 0.075)));
+        group.appendChild(ring);
+      } else if (indentLevel % 3 === 2) {
+        const sq = r * 1.75;
+        const rect = doc.createElementNS(svgNS, "rect");
+        rect.setAttribute("x", String(cx - sq / 2));
+        rect.setAttribute("y", String(cy - sq / 2));
+        rect.setAttribute("width", String(sq));
+        rect.setAttribute("height", String(sq));
+        rect.setAttribute("fill", element.strokeColor);
+        group.appendChild(rect);
+      } else {
+        const dot = doc.createElementNS(svgNS, "circle");
+        dot.setAttribute("cx", String(cx));
+        dot.setAttribute("cy", String(cy));
+        dot.setAttribute("r", String(r));
+        dot.setAttribute("fill", element.strokeColor);
+        group.appendChild(dot);
+      }
+    } else if (parsed.prefixType === "ordered") {
+      const numEl = doc.createElementNS(svgNS, "text");
+      numEl.setAttribute("x", String(startX + indentPx));
+      numEl.setAttribute("y", String(baselineY));
+      numEl.setAttribute("font-family", fontFamilyStr);
+      numEl.setAttribute("font-size", `${fontSize}px`);
+      numEl.setAttribute("fill", element.strokeColor);
+      numEl.setAttribute("text-anchor", "start");
+      numEl.setAttribute("style", "white-space: pre;");
+      numEl.textContent = `${parsed.orderNum || 1}.`;
+      group.appendChild(numEl);
     } else if (
       parsed.prefixType === "task-unchecked" ||
       parsed.prefixType === "task-checked"
