@@ -52,3 +52,17 @@ test("Heading picker with force=true sets all selected lines to target heading w
     "## 会议纪要\n## 周一开会"
   );
 });
+
+test("Cell inline highlight toggles ==text== cleanly without affecting plain content", () => {
+  const highlighted = applyFormatToWholeText("重点事项", {
+    type: "highlight",
+    color: "yellow",
+  });
+  assert.equal(highlighted, "==重点事项==");
+
+  const unhighlighted = applyFormatToWholeText(highlighted, {
+    type: "highlight",
+    color: "yellow",
+  });
+  assert.equal(unhighlighted, "重点事项");
+});

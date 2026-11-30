@@ -1941,11 +1941,12 @@ export default function TextStylePanel({
             <div className="md-style-sublabel">
               {isZh ? "单元格格式" : "Cell format"}
             </div>
-            <div className="md-style-btn-grid cols-5">
+            <div className="md-style-btn-grid cols-6">
               <button
                 type="button"
                 className="md-style-btn"
                 title={isZh ? "加粗 **文字**" : "Bold"}
+                aria-label={isZh ? "加粗" : "Bold"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTableCellMarkdown({ type: "inline", kind: "bold" })}
               >
@@ -1955,6 +1956,7 @@ export default function TextStylePanel({
                 type="button"
                 className="md-style-btn"
                 title={isZh ? "斜体 *文字*" : "Italic"}
+                aria-label={isZh ? "斜体" : "Italic"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTableCellMarkdown({ type: "inline", kind: "italic" })}
               >
@@ -1964,6 +1966,7 @@ export default function TextStylePanel({
                 type="button"
                 className="md-style-btn"
                 title={isZh ? "删除线 ~~文字~~" : "Strikethrough"}
+                aria-label={isZh ? "删除线" : "Strikethrough"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTableCellMarkdown({ type: "inline", kind: "strike" })}
               >
@@ -1973,6 +1976,7 @@ export default function TextStylePanel({
                 type="button"
                 className="md-style-btn"
                 title={isZh ? "行内代码 `code`" : "Code"}
+                aria-label={isZh ? "行内代码" : "Code"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTableCellMarkdown({ type: "inline", kind: "code" })}
               >
@@ -1981,7 +1985,26 @@ export default function TextStylePanel({
               <button
                 type="button"
                 className="md-style-btn"
+                title={isZh ? "荧光高亮 ==文字==" : "Highlight ==text=="}
+                aria-label={isZh ? "荧光高亮" : "Highlight"}
+                onMouseDown={preventBlur}
+                onClick={() =>
+                  applyTableCellMarkdown({ type: "highlight", color: "yellow" })
+                }
+              >
+                <span className="md-color-glyph">
+                  <IconHighlighter />
+                  <span
+                    className="md-color-glyph-bar"
+                    style={{ background: "#ffe066" }}
+                  />
+                </span>
+              </button>
+              <button
+                type="button"
+                className="md-style-btn"
                 title={isZh ? "待办清单 - [ ]" : "Checklist"}
+                aria-label={isZh ? "待办清单" : "Checklist"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTableCellMarkdown({ type: "block", kind: "task" })}
               >
