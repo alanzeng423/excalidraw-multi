@@ -57,6 +57,131 @@ const EMPTY_ACTIVE = {
   highlight: null,
 };
 
+/* Crisp 1.65px Excalidraw-matched inline SVG icons */
+const IconSvg = ({ children, size = 15 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.75"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    {children}
+  </svg>
+);
+
+const IconBulletList = () => (
+  <IconSvg>
+    <circle cx="5" cy="7" r="1.25" fill="currentColor" stroke="none" />
+    <circle cx="5" cy="12" r="1.25" fill="currentColor" stroke="none" />
+    <circle cx="5" cy="17" r="1.25" fill="currentColor" stroke="none" />
+    <path d="M9.5 7h10M9.5 12h10M9.5 17h10" />
+  </IconSvg>
+);
+
+const IconOrderedList = () => (
+  <IconSvg>
+    <path d="M10.5 7h9M10.5 12h9M10.5 17h9" />
+    <path d="M4.5 6.5L5.8 5.3V9M4.3 13.5c.3-.8 1-.9 1.5-.9.6 0 1.2.3 1.2.9 0 .5-.4.9-1 1.3l-1.7 1.2h2.8" strokeWidth="1.5" />
+  </IconSvg>
+);
+
+const IconTaskList = () => (
+  <IconSvg>
+    <rect x="4" y="5" width="16" height="14" rx="3" />
+    <path d="M8.5 12.2l2.3 2.3 4.7-5" />
+  </IconSvg>
+);
+
+const IconQuote = () => (
+  <IconSvg>
+    <path d="M5 6v12" strokeWidth="2.4" />
+    <path d="M10 8h9M10 12h7M10 16h9" />
+  </IconSvg>
+);
+
+const IconBold = () => (
+  <IconSvg>
+    <path d="M7 5h6a3.5 3.5 0 0 1 0 7H7z" strokeWidth="2.1" />
+    <path d="M7 12h7a3.5 3.5 0 0 1 0 7H7z" strokeWidth="2.1" />
+  </IconSvg>
+);
+
+const IconItalic = () => (
+  <IconSvg>
+    <path d="M11 5h6M7 19h6M14 5l-4 14" strokeWidth="1.85" />
+  </IconSvg>
+);
+
+const IconStrike = () => (
+  <IconSvg>
+    <path d="M4 12h16" />
+    <path d="M16.5 7.5c-.5-1.5-2.1-2.5-4.3-2.5-2.4 0-4.2 1.2-4.2 2.9 0 1.3.9 2.2 2.6 2.7" />
+    <path d="M7.6 16.3c.6 1.6 2.3 2.7 4.6 2.7 2.6 0 4.4-1.3 4.4-3.1 0-.7-.2-1.3-.6-1.8" />
+  </IconSvg>
+);
+
+const IconInlineCode = () => (
+  <IconSvg>
+    <path d="M8.5 7.5L4 12l4.5 4.5M15.5 7.5L20 12l-4.5 4.5M13.5 5.5l-3 13" strokeWidth="1.7" />
+  </IconSvg>
+);
+
+const IconClearFormat = () => (
+  <IconSvg>
+    <path d="M5 6h13M11.5 6l-2.8 12M4.5 19.5l15-15" strokeWidth="1.7" />
+  </IconSvg>
+);
+
+const IconHighlighter = () => (
+  <IconSvg size={14}>
+    <path d="M15.5 4.5l4 4L9.5 18.5l-5 1 1-5 10-10z" />
+    <path d="M13 7l4 4" />
+  </IconSvg>
+);
+
+const IconTable = () => (
+  <IconSvg size={14}>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2.2" />
+    <path d="M3.5 9.5h17M3.5 14.5h17M9.5 9.5v10M15 9.5v10" />
+  </IconSvg>
+);
+
+const IconCodeBlock = () => (
+  <IconSvg size={14}>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2.2" />
+    <path d="M9.5 9.5L7 12l2.5 2.5M14.5 9.5L17 12l-2.5 2.5" />
+  </IconSvg>
+);
+
+const IconAlignLeft = () => (
+  <IconSvg size={14}>
+    <path d="M4 6h16M4 12h10M4 18h14" />
+  </IconSvg>
+);
+
+const IconAlignCenter = () => (
+  <IconSvg size={14}>
+    <path d="M4 6h16M7 12h10M5 18h14" />
+  </IconSvg>
+);
+
+const IconAlignRight = () => (
+  <IconSvg size={14}>
+    <path d="M4 6h16M10 12h10M6 18h14" />
+  </IconSvg>
+);
+
+const IconClearSwatch = () => (
+  <IconSvg size={13}>
+    <path d="M6 6l12 12M18 6L6 18" />
+  </IconSvg>
+);
+
 function getTargetTextElements(api) {
   if (!api) return [];
   const appState = api.getAppState();
@@ -277,9 +402,8 @@ export default function TextStylePanel({
   const [copiedTableMd, setCopiedTableMd] = useState(false);
 
   const [active, setActive] = useState(EMPTY_ACTIVE);
-  const [isEditingText, setIsEditingText] = useState(false);
   const [activeCjkFont, setActiveCjkFont] = useState(() => getDefaultCjkFontId());
-  const [cjkPopover, setCjkPopover] = useState(null); // { top, left } | null
+  const [openPopover, setOpenPopover] = useState(null); // { kind: "cjk"|"heading"|"color"|"highlight", top, left } | null
   const [mdTableState, setMdTableState] = useState({
     hasTable: false,
     outerBorder: true,
@@ -311,7 +435,6 @@ export default function TextStylePanel({
     const ta = document.querySelector("textarea.excalidraw-wysiwyg");
     if (ta) {
       const liveEd = globalThis.__EXCALIDRAW_LIVE_EDITOR__;
-      setIsEditingText(true);
       if (liveEd) {
         const md = liveEd.getMarkdown();
         setActive(liveEd.getActiveFormats());
@@ -338,7 +461,6 @@ export default function TextStylePanel({
       setMdTableOverlay(null);
       return;
     }
-    setIsEditingText(false);
     if (textEls.length > 0) {
       const raw = textEls[0].originalText ?? textEls[0].text ?? "";
       setActive(detectActiveFormats(raw, 0, raw.length));
@@ -483,19 +605,21 @@ export default function TextStylePanel({
     };
   }, [api, nativeMd, readOnly, syncPortalHosts, refreshActiveState]);
 
-  // Close floating Chinese font popover on outside click or Escape
+  // Close floating left-panel popover on outside click or Escape
   useEffect(() => {
-    if (!cjkPopover) return;
-    for (const f of CJK_FONTS) {
-      if (f.cssUrl) ensureCjkFontLoaded(f.id, f.zh);
+    if (!openPopover) return;
+    if (openPopover.kind === "cjk") {
+      for (const f of CJK_FONTS) {
+        if (f.cssUrl) ensureCjkFontLoaded(f.id, f.zh);
+      }
     }
     const onDown = (e) => {
       if (popoverRef.current?.contains(e.target)) return;
-      if (e.target.closest?.(".md-cjk-inline-btn, .md-cjk-table-trigger")) return;
-      setCjkPopover(null);
+      if (e.target.closest?.("[data-md-popover-trigger]")) return;
+      setOpenPopover(null);
     };
     const onKey = (e) => {
-      if (e.key === "Escape") setCjkPopover(null);
+      if (e.key === "Escape") setOpenPopover(null);
     };
     document.addEventListener("pointerdown", onDown, true);
     document.addEventListener("keydown", onKey);
@@ -503,23 +627,28 @@ export default function TextStylePanel({
       document.removeEventListener("pointerdown", onDown, true);
       document.removeEventListener("keydown", onKey);
     };
-  }, [cjkPopover]);
+  }, [openPopover]);
 
-  const toggleCjkPopover = useCallback((triggerEl) => {
-    setCjkPopover((prev) => {
-      if (prev) return null;
+  const togglePopover = useCallback((kind, triggerEl) => {
+    setOpenPopover((prev) => {
+      if (prev && prev.kind === kind) return null;
       const panel = document.querySelector(".App-menu__left") || triggerEl;
       const panelRect = panel?.getBoundingClientRect();
       const trigRect = triggerEl?.getBoundingClientRect();
+      const popWidth = kind === "cjk" ? 228 : kind === "heading" ? 184 : 236;
+      const popMaxHeight = kind === "cjk" ? 372 : kind === "heading" ? 188 : 112;
       const left = Math.min(
-        window.innerWidth - 236,
+        window.innerWidth - popWidth - 10,
         (panelRect ? panelRect.right : trigRect?.right || 200) + 10
       );
       const top = Math.max(
         56,
-        Math.min(window.innerHeight - 380, (trigRect?.top || 140) - 24)
+        Math.min(
+          window.innerHeight - popMaxHeight - 12,
+          (trigRect?.top || 140) - (kind === "cjk" ? 24 : 8)
+        )
       );
-      return { top, left };
+      return { kind, top, left };
     });
   }, []);
 
@@ -1035,6 +1164,21 @@ export default function TextStylePanel({
       ? activeTable.colAligns[currentRange.c1] || "left"
       : "left";
 
+  const activeTextColorObj =
+    TEXT_COLOR_PALETTE.find((c) => c.id === active.color) || null;
+  const activeHighlightObj =
+    HIGHLIGHT_COLOR_PALETTE.find((c) => c.id === active.highlight) || null;
+  const activeHeadingLabel =
+    active.block === "h1"
+      ? "H1"
+      : active.block === "h2"
+        ? "H2"
+        : active.block === "h3"
+          ? "H3"
+          : "H";
+  const isHeadingActive =
+    active.block === "h1" || active.block === "h2" || active.block === "h3";
+
   return (
     <>
       {/* 0. Real-time WYSIWYG Markdown & Table Editor overlaying Excalidraw's wysiwyg textarea */}
@@ -1057,8 +1201,9 @@ export default function TextStylePanel({
         createPortal(
           <button
             type="button"
+            data-md-popover-trigger="cjk"
             className={`properties-trigger md-cjk-inline-btn ${
-              cjkPopover ? "active" : ""
+              openPopover?.kind === "cjk" ? "active" : ""
             } ${activeCjkFont !== "lxgw-wenkai" ? "has-custom" : ""}`}
             title={
               isZh
@@ -1066,31 +1211,31 @@ export default function TextStylePanel({
                 : `Chinese font: ${currentCjkObj.en} (independent from Latin font)`
             }
             aria-label={isZh ? "切换中文字体" : "Switch Chinese font"}
-            aria-expanded={Boolean(cjkPopover)}
+            aria-expanded={openPopover?.kind === "cjk"}
             onMouseDown={preventBlur}
-            onClick={(e) => toggleCjkPopover(e.currentTarget)}
+            onClick={(e) => togglePopover("cjk", e.currentTarget)}
           >
             <span>中</span>
           </button>,
           cjkBtnHostEl
         )}
 
-      {/* Floating Chinese Font Popover (anchored beside left panel, zero vertical clutter) */}
-      {cjkPopover &&
+      {/* Floating Popovers (anchored beside left panel, matching Excalidraw's native Island popovers) */}
+      {openPopover?.kind === "cjk" &&
         createPortal(
           <div
             ref={popoverRef}
-            className={`Island properties-content md-cjk-popover ${
+            className={`Island properties-content md-panel-popover md-cjk-popover ${
               isDarkTheme ? "is-dark" : ""
             }`}
-            style={{ top: `${cjkPopover.top}px`, left: `${cjkPopover.left}px` }}
+            style={{ top: `${openPopover.top}px`, left: `${openPopover.left}px` }}
             role="listbox"
             aria-label={isZh ? "选择中文字体" : "Choose Chinese font"}
             onMouseDown={preventBlur}
           >
-            <div className="md-cjk-pop-head">
+            <div className="md-pop-head">
               <span>{isZh ? "中文字体" : "Chinese font"}</span>
-              <span className="md-cjk-pop-sub">
+              <span className="md-pop-sub">
                 {isZh ? "与英文字体独立" : "Independent CJK"}
               </span>
             </div>
@@ -1109,7 +1254,7 @@ export default function TextStylePanel({
                   onMouseDown={preventBlur}
                   onClick={() => {
                     applyCjkFont(f.id);
-                    setCjkPopover(null);
+                    setOpenPopover(null);
                   }}
                 >
                   <span className="md-cjk-opt-name" style={{ fontFamily: f.stack }}>
@@ -1134,7 +1279,7 @@ export default function TextStylePanel({
                   onMouseDown={preventBlur}
                   onClick={() => {
                     applyCjkFont(f.id);
-                    setCjkPopover(null);
+                    setOpenPopover(null);
                   }}
                 >
                   <span className="md-cjk-opt-name" style={{ fontFamily: f.stack }}>
@@ -1150,12 +1295,167 @@ export default function TextStylePanel({
           document.body
         )}
 
+      {openPopover?.kind === "heading" &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            className={`Island properties-content md-panel-popover md-heading-popover ${
+              isDarkTheme ? "is-dark" : ""
+            }`}
+            style={{ top: `${openPopover.top}px`, left: `${openPopover.left}px` }}
+            role="menu"
+            aria-label={isZh ? "选择标题级别" : "Choose heading level"}
+            onMouseDown={preventBlur}
+          >
+            <div className="md-pop-head">
+              <span>{isZh ? "段落层级" : "Text level"}</span>
+            </div>
+            <div className="md-heading-list">
+              {[
+                { id: "normal", badge: "T", zh: "正文", en: "Body", cls: "is-body" },
+                { id: "h1", badge: "H1", zh: "一级标题", en: "Heading 1", cls: "is-h1" },
+                { id: "h2", badge: "H2", zh: "二级标题", en: "Heading 2", cls: "is-h2" },
+                { id: "h3", badge: "H3", zh: "三级标题", en: "Heading 3", cls: "is-h3" },
+              ].map((item) => {
+                const isSelected =
+                  item.id === "normal" ? !isHeadingActive : active.block === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isSelected}
+                    className={`md-heading-opt ${isSelected ? "active" : ""}`}
+                    onMouseDown={preventBlur}
+                    onClick={() => {
+                      if (item.id === "normal") {
+                        if (isHeadingActive) {
+                          applyTextAction({ type: "block", kind: active.block });
+                        }
+                      } else if (active.block !== item.id) {
+                        applyTextAction({ type: "block", kind: item.id });
+                      }
+                      setOpenPopover(null);
+                    }}
+                  >
+                    <span className="md-heading-badge">{item.badge}</span>
+                    <span className={`md-heading-label ${item.cls}`}>
+                      {isZh ? item.zh : item.en}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {openPopover?.kind === "color" &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            className={`Island properties-content md-panel-popover md-swatch-popover ${
+              isDarkTheme ? "is-dark" : ""
+            }`}
+            style={{ top: `${openPopover.top}px`, left: `${openPopover.left}px` }}
+            role="dialog"
+            aria-label={isZh ? "局部字色" : "Inline text color"}
+            onMouseDown={preventBlur}
+          >
+            <div className="md-pop-head">
+              <span>{isZh ? "局部字色" : "Inline text color"}</span>
+              <span className="md-pop-sub">
+                {isZh ? "拖选文字可局部改色" : "Select text to tint"}
+              </span>
+            </div>
+            <div className="md-pop-swatch-bar">
+              <div className="md-pop-swatches">
+                {TEXT_COLOR_PALETTE.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className={`md-swatch ${active.color === c.id ? "active" : ""}`}
+                    style={{ "--swatch-color": c.hex }}
+                    title={isZh ? `局部${c.zh}色` : `${c.en} text`}
+                    aria-label={isZh ? `局部${c.zh}色` : `${c.en} text`}
+                    onMouseDown={preventBlur}
+                    onClick={() => applyTextAction({ type: "color", color: c.id })}
+                  />
+                ))}
+              </div>
+              <span className="md-pop-swatch-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className={`md-swatch md-swatch-clear ${!active.color ? "is-default" : ""}`}
+                title={isZh ? "清除局部字色" : "Clear text color"}
+                aria-label={isZh ? "清除局部字色" : "Clear text color"}
+                onMouseDown={preventBlur}
+                onClick={() => applyTextAction({ type: "color", color: null })}
+              >
+                <IconClearSwatch />
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {openPopover?.kind === "highlight" &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            className={`Island properties-content md-panel-popover md-swatch-popover ${
+              isDarkTheme ? "is-dark" : ""
+            }`}
+            style={{ top: `${openPopover.top}px`, left: `${openPopover.left}px` }}
+            role="dialog"
+            aria-label={isZh ? "局部高亮" : "Inline highlight"}
+            onMouseDown={preventBlur}
+          >
+            <div className="md-pop-head">
+              <span>{isZh ? "局部高亮" : "Inline highlight"}</span>
+              <span className="md-pop-sub">
+                {isZh ? "拖选文字可局部高亮" : "Select text to mark"}
+              </span>
+            </div>
+            <div className="md-pop-swatch-bar">
+              <div className="md-pop-swatches">
+                {HIGHLIGHT_COLOR_PALETTE.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className={`md-swatch md-swatch-hl ${active.highlight === c.id ? "active" : ""}`}
+                    style={{ "--swatch-color": c.swatch }}
+                    title={isZh ? c.zh : c.en}
+                    aria-label={isZh ? c.zh : c.en}
+                    onMouseDown={preventBlur}
+                    onClick={() => applyTextAction({ type: "highlight", color: c.id })}
+                  />
+                ))}
+              </div>
+              <span className="md-pop-swatch-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className={`md-swatch md-swatch-clear ${!active.highlight ? "is-default" : ""}`}
+                title={isZh ? "清除局部高亮" : "Clear highlight"}
+                aria-label={isZh ? "清除局部高亮" : "Clear highlight"}
+                onMouseDown={preventBlur}
+                onClick={() => applyTextAction({ type: "highlight", color: null })}
+              >
+                <IconClearSwatch />
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
+
       {/* 2. Native Text Box Markdown & Rich-Text Controls */}
       {styleHostEl &&
         createPortal(
           <fieldset className="md-style-panel">
-            <legend className="md-style-legend">
-              <span>{isZh ? "文本样式" : "Text style"}</span>
+            <div className="md-section-head">
+              <span className="md-section-title">
+                {isZh ? "文本样式" : "Text style"}
+              </span>
               <button
                 type="button"
                 className={`md-style-switch ${nativeMd ? "active" : ""}`}
@@ -1164,98 +1464,95 @@ export default function TextStylePanel({
                     ? "开关原生文字 Markdown / 富文本渲染"
                     : "Toggle native Markdown / rich text rendering"
                 }
+                aria-pressed={nativeMd}
                 onMouseDown={preventBlur}
                 onClick={onToggleNativeMd}
               >
                 <span className="md-style-switch-dot" />
-                MD
+                <span>MD</span>
               </button>
-            </legend>
+            </div>
 
-            <div className="md-style-btn-grid cols-7">
+            {/* Row 1: Block formats (5 crisp 32px native-style icon buttons) */}
+            <div className="md-style-btn-grid cols-5">
               <button
                 type="button"
-                className={`md-style-btn ${active.block === "h1" ? "active" : ""}`}
-                title={isZh ? "一级标题 (# )" : "Heading 1 (# )"}
+                data-md-popover-trigger="heading"
+                className={`md-style-btn md-heading-trigger ${
+                  isHeadingActive || openPopover?.kind === "heading" ? "active" : ""
+                }`}
+                title={isZh ? "标题级别 (正文 / H1 / H2 / H3)" : "Heading level (Body / H1 / H2 / H3)"}
+                aria-label={isZh ? "标题级别" : "Heading level"}
+                aria-expanded={openPopover?.kind === "heading"}
                 onMouseDown={preventBlur}
-                onClick={() => applyTextAction({ type: "block", kind: "h1" })}
+                onClick={(e) => togglePopover("heading", e.currentTarget)}
               >
-                H1
-              </button>
-              <button
-                type="button"
-                className={`md-style-btn ${active.block === "h2" ? "active" : ""}`}
-                title={isZh ? "二级标题 (## )" : "Heading 2 (## )"}
-                onMouseDown={preventBlur}
-                onClick={() => applyTextAction({ type: "block", kind: "h2" })}
-              >
-                H2
-              </button>
-              <button
-                type="button"
-                className={`md-style-btn ${active.block === "h3" ? "active" : ""}`}
-                title={isZh ? "三级标题 (### )" : "Heading 3 (### )"}
-                onMouseDown={preventBlur}
-                onClick={() => applyTextAction({ type: "block", kind: "h3" })}
-              >
-                H3
+                <span className="md-heading-trigger-text">{activeHeadingLabel}</span>
+                <span className="md-trigger-caret" aria-hidden="true" />
               </button>
               <button
                 type="button"
                 className={`md-style-btn ${active.block === "bullet" ? "active" : ""}`}
                 title={isZh ? "无序列表 (- ) · Tab 缩进" : "Bullet list (- ) · Tab to indent"}
+                aria-label={isZh ? "无序列表" : "Bullet list"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTextAction({ type: "block", kind: "bullet" })}
               >
-                •
+                <IconBulletList />
               </button>
               <button
                 type="button"
                 className={`md-style-btn ${active.block === "ordered" ? "active" : ""}`}
                 title={isZh ? "有序列表 (1. ) · Tab 缩进" : "Ordered list (1. ) · Tab to indent"}
+                aria-label={isZh ? "有序列表" : "Ordered list"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTextAction({ type: "block", kind: "ordered" })}
               >
-                1.
+                <IconOrderedList />
               </button>
               <button
                 type="button"
                 className={`md-style-btn ${active.block === "task" ? "active" : ""}`}
                 title={isZh ? "待办清单 (- [ ] ) · Tab 缩进" : "Checklist (- [ ] ) · Tab to indent"}
+                aria-label={isZh ? "待办清单" : "Checklist"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTextAction({ type: "block", kind: "task" })}
               >
-                ☑
+                <IconTaskList />
               </button>
               <button
                 type="button"
                 className={`md-style-btn ${active.block === "quote" ? "active" : ""}`}
                 title={isZh ? "引用 (> )" : "Quote (> )"}
+                aria-label={isZh ? "引用" : "Quote"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTextAction({ type: "block", kind: "quote" })}
               >
-                ”
+                <IconQuote />
               </button>
             </div>
 
-            <div className="md-style-btn-grid">
+            {/* Row 2: Inline formats (5 crisp 32px native-style icon buttons) */}
+            <div className="md-style-btn-grid cols-5">
               <button
                 type="button"
                 className={`md-style-btn ${active.bold ? "active" : ""}`}
                 title={isZh ? "加粗 **文字** (Ctrl+B)" : "Bold **text** (Ctrl+B)"}
+                aria-label={isZh ? "加粗" : "Bold"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTextAction({ type: "inline", kind: "bold" })}
               >
-                <strong>B</strong>
+                <IconBold />
               </button>
               <button
                 type="button"
                 className={`md-style-btn ${active.italic ? "active" : ""}`}
                 title={isZh ? "斜体 *文字* (Ctrl+I)" : "Italic *text* (Ctrl+I)"}
+                aria-label={isZh ? "斜体" : "Italic"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTextAction({ type: "inline", kind: "italic" })}
               >
-                <em>I</em>
+                <IconItalic />
               </button>
               <button
                 type="button"
@@ -1265,161 +1562,147 @@ export default function TextStylePanel({
                     ? "删除线 ~~文字~~ (Ctrl+Shift+X)"
                     : "Strikethrough ~~text~~ (Ctrl+Shift+X)"
                 }
+                aria-label={isZh ? "删除线" : "Strikethrough"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTextAction({ type: "inline", kind: "strike" })}
               >
-                <span className="md-strike-icon">S</span>
+                <IconStrike />
               </button>
               <button
                 type="button"
-                className={`md-style-btn md-code-btn ${active.code ? "active" : ""}`}
+                className={`md-style-btn ${active.code ? "active" : ""}`}
                 title={isZh ? "行内代码 `code` (Ctrl+E)" : "Inline code `code` (Ctrl+E)"}
+                aria-label={isZh ? "行内代码" : "Inline code"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTextAction({ type: "inline", kind: "code" })}
               >
-                {"`c`"}
-              </button>
-              <button
-                type="button"
-                className={`md-style-btn ${active.highlight === "yellow" ? "active" : ""}`}
-                title={isZh ? "荧光高亮 ==文字== (Ctrl+Shift+H)" : "Highlight ==text== (Ctrl+Shift+H)"}
-                onMouseDown={preventBlur}
-                onClick={() => applyTextAction({ type: "highlight", color: "yellow" })}
-              >
-                <span className="md-hl-icon">A</span>
+                <IconInlineCode />
               </button>
               <button
                 type="button"
                 className="md-style-btn"
                 title={isZh ? "清除富文本格式" : "Clear formatting"}
+                aria-label={isZh ? "清除格式" : "Clear formatting"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTextAction({ type: "clear" })}
               >
-                <span className="md-clear-icon">Tx</span>
+                <IconClearFormat />
               </button>
             </div>
 
+            {/* Row 3: Inline text color & highlight triggers (open compact native-style popovers) */}
             <div className="md-tbl-grid-2">
               <button
                 type="button"
-                className="md-style-btn"
+                data-md-popover-trigger="color"
+                className={`md-style-btn md-style-btn-wide ${
+                  activeTextColorObj || openPopover?.kind === "color" ? "active" : ""
+                }`}
+                title={
+                  isZh
+                    ? "局部字色（拖选文字可单独改色）"
+                    : "Inline text color (select text to tint)"
+                }
+                aria-expanded={openPopover?.kind === "color"}
+                onMouseDown={preventBlur}
+                onClick={(e) => togglePopover("color", e.currentTarget)}
+              >
+                <span className="md-color-glyph">
+                  <span className="md-color-glyph-letter">A</span>
+                  <span
+                    className="md-color-glyph-bar"
+                    style={{
+                      background: activeTextColorObj?.hex || "var(--color-primary, #6965db)",
+                    }}
+                  />
+                </span>
+                <span>{isZh ? "字色" : "Color"}</span>
+              </button>
+              <button
+                type="button"
+                data-md-popover-trigger="highlight"
+                className={`md-style-btn md-style-btn-wide ${
+                  activeHighlightObj || openPopover?.kind === "highlight" ? "active" : ""
+                }`}
+                title={
+                  isZh
+                    ? "局部高亮 (Ctrl+Shift+H · 拖选文字可单独高亮)"
+                    : "Inline highlight (Ctrl+Shift+H)"
+                }
+                aria-expanded={openPopover?.kind === "highlight"}
+                onMouseDown={preventBlur}
+                onClick={(e) => togglePopover("highlight", e.currentTarget)}
+              >
+                <span className="md-color-glyph">
+                  <IconHighlighter />
+                  <span
+                    className="md-color-glyph-bar"
+                    style={{
+                      background: activeHighlightObj?.swatch || "#ffe066",
+                    }}
+                  />
+                </span>
+                <span>{isZh ? "高亮" : "Mark"}</span>
+              </button>
+            </div>
+
+            {/* Row 4: Insert structured blocks */}
+            <div className="md-tbl-grid-2">
+              <button
+                type="button"
+                className="md-style-btn md-style-btn-wide"
                 title={isZh ? "插入 Markdown 表格" : "Insert Markdown table"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTextAction({ type: "insert-md-table" })}
               >
-                {isZh ? "⊞ 表格" : "⊞ Table"}
+                <IconTable />
+                <span>{isZh ? "表格" : "Table"}</span>
               </button>
               <button
                 type="button"
-                className="md-style-btn"
+                className="md-style-btn md-style-btn-wide"
                 title={isZh ? "插入语法高亮代码块 (```)" : "Insert syntax-highlighted code block (```)"}
                 onMouseDown={preventBlur}
                 onClick={() => applyTextAction({ type: "insert-codeblock" })}
               >
-                {isZh ? "</> 代码块" : "</> Code"}
-              </button>
-            </div>
-
-            <div className="md-style-sublabel">
-              {isZh ? "局部字色" : "Inline text color"}
-            </div>
-            <div className="md-swatch-row">
-              {TEXT_COLOR_PALETTE.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  className={`md-swatch ${active.color === c.id ? "active" : ""}`}
-                  style={{ "--swatch-color": c.hex }}
-                  title={isZh ? `局部${c.zh}色` : `${c.en} text`}
-                  aria-label={isZh ? `局部${c.zh}色` : `${c.en} text`}
-                  onMouseDown={preventBlur}
-                  onClick={() => applyTextAction({ type: "color", color: c.id })}
-                />
-              ))}
-              <button
-                type="button"
-                className="md-swatch md-swatch-clear"
-                title={isZh ? "清除局部字色" : "Clear text color"}
-                aria-label={isZh ? "清除局部字色" : "Clear text color"}
-                onMouseDown={preventBlur}
-                onClick={() => applyTextAction({ type: "color", color: null })}
-              >
-                ×
-              </button>
-            </div>
-
-            <div className="md-style-sublabel">
-              {isZh ? "局部高亮" : "Inline highlight"}
-            </div>
-            <div className="md-swatch-row">
-              {HIGHLIGHT_COLOR_PALETTE.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  className={`md-swatch md-swatch-hl ${active.highlight === c.id ? "active" : ""}`}
-                  style={{ "--swatch-color": c.swatch }}
-                  title={isZh ? c.zh : c.en}
-                  aria-label={isZh ? c.zh : c.en}
-                  onMouseDown={preventBlur}
-                  onClick={() => applyTextAction({ type: "highlight", color: c.id })}
-                />
-              ))}
-              <button
-                type="button"
-                className="md-swatch md-swatch-clear"
-                title={isZh ? "清除局部高亮" : "Clear highlight"}
-                aria-label={isZh ? "清除局部高亮" : "Clear highlight"}
-                onMouseDown={preventBlur}
-                onClick={() => applyTextAction({ type: "highlight", color: null })}
-              >
-                ×
+                <IconCodeBlock />
+                <span>{isZh ? "代码块" : "Code"}</span>
               </button>
             </div>
 
             {mdTableState.hasTable && (
-              <>
-                <div className="md-style-sublabel">
-                  {isZh ? "Markdown 表格" : "Markdown table"}
-                </div>
-                <div className="md-tbl-grid-3">
-                  <button
-                    type="button"
-                    className={`md-style-btn ${mdTableState.outerBorder ? "active" : ""}`}
-                    title={
-                      isZh
-                        ? "显示或隐藏表格最外圈边框线"
-                        : "Show or hide outer table border"
-                    }
-                    onMouseDown={preventBlur}
-                    onClick={toggleNativeMdTableOuterBorder}
-                  >
-                    {isZh ? "外框" : "Border"}
-                  </button>
-                  <button
-                    type="button"
-                    className="md-style-btn"
-                    title={isZh ? "表格底部加一行" : "Add row to table"}
-                    onMouseDown={preventBlur}
-                    onClick={() => applyTextAction({ type: "md-table-add-row" })}
-                  >
-                    {isZh ? "+行" : "+Row"}
-                  </button>
-                  <button
-                    type="button"
-                    className="md-style-btn"
-                    title={isZh ? "表格右侧加一列" : "Add column to table"}
-                    onMouseDown={preventBlur}
-                    onClick={() => applyTextAction({ type: "md-table-add-col" })}
-                  >
-                    {isZh ? "+列" : "+Col"}
-                  </button>
-                </div>
-              </>
-            )}
-
-            {isEditingText && (
-              <div className="md-style-hint">
-                {isZh ? "拖选部分文字可单独改色/高亮" : "Select text to color or highlight"}
+              <div className="md-tbl-grid-3 md-inline-table-bar">
+                <button
+                  type="button"
+                  className={`md-style-btn ${mdTableState.outerBorder ? "active" : ""}`}
+                  title={
+                    isZh
+                      ? "显示或隐藏表格最外圈边框线"
+                      : "Show or hide outer table border"
+                  }
+                  onMouseDown={preventBlur}
+                  onClick={toggleNativeMdTableOuterBorder}
+                >
+                  {isZh ? "外框" : "Border"}
+                </button>
+                <button
+                  type="button"
+                  className="md-style-btn"
+                  title={isZh ? "表格底部加一行" : "Add row to table"}
+                  onMouseDown={preventBlur}
+                  onClick={() => applyTextAction({ type: "md-table-add-row" })}
+                >
+                  {isZh ? "+行" : "+Row"}
+                </button>
+                <button
+                  type="button"
+                  className="md-style-btn"
+                  title={isZh ? "表格右侧加一列" : "Add column to table"}
+                  onMouseDown={preventBlur}
+                  onClick={() => applyTextAction({ type: "md-table-add-col" })}
+                >
+                  {isZh ? "+列" : "+Col"}
+                </button>
               </div>
             )}
           </fieldset>,
@@ -1432,16 +1715,16 @@ export default function TextStylePanel({
         currentRange &&
         createPortal(
           <fieldset className="md-style-panel md-table-panel">
-            <legend className="md-style-legend">
-              <span>
-                {isZh ? "表格" : "Table"}{" "}
+            <div className="md-section-head">
+              <span className="md-section-title">
+                {isZh ? "表格" : "Table"}
                 <small className="md-tbl-dim">
                   {activeTable.rows.length}×{activeTable.colWidths.length}
                 </small>
               </span>
               <button
                 type="button"
-                className="md-style-switch"
+                className={`md-style-switch ${copiedTableMd ? "active" : ""}`}
                 title={isZh ? "复制为 Markdown 表格" : "Copy as Markdown table"}
                 onMouseDown={preventBlur}
                 onClick={async () => {
@@ -1453,9 +1736,9 @@ export default function TextStylePanel({
                   setTimeout(() => setCopiedTableMd(false), 1600);
                 }}
               >
-                {copiedTableMd ? (isZh ? "已复制" : "Copied") : "MD"}
+                <span>{copiedTableMd ? (isZh ? "已复制" : "Copied") : "MD"}</span>
               </button>
-            </legend>
+            </div>
 
             {/* Row / Column Structure */}
             <div className="md-tbl-grid-4">
@@ -1614,15 +1897,16 @@ export default function TextStylePanel({
             {/* Column Alignment */}
             <div className="md-tbl-grid-3">
               {[
-                { id: "left", zh: "左对齐", en: "Left" },
-                { id: "center", zh: "居中", en: "Center" },
-                { id: "right", zh: "右对齐", en: "Right" },
+                { id: "left", zh: "左对齐", en: "Left", icon: <IconAlignLeft /> },
+                { id: "center", zh: "居中", en: "Center", icon: <IconAlignCenter /> },
+                { id: "right", zh: "右对齐", en: "Right", icon: <IconAlignRight /> },
               ].map((a) => (
                 <button
                   key={a.id}
                   type="button"
                   className={`md-style-btn ${activeColAlign === a.id ? "active" : ""}`}
                   title={isZh ? `列${a.zh}` : `Align ${a.id}`}
+                  aria-label={isZh ? `列${a.zh}` : `Align ${a.id}`}
                   onMouseDown={preventBlur}
                   onClick={() => {
                     const nextAligns = activeTable.colAligns.map((cur, ci) =>
@@ -1631,7 +1915,7 @@ export default function TextStylePanel({
                     commitTable({ ...activeTable, colAligns: nextAligns });
                   }}
                 >
-                  {isZh ? a.zh : a.en}
+                  {a.icon}
                 </button>
               ))}
             </div>
@@ -1639,9 +1923,10 @@ export default function TextStylePanel({
             {/* Table Chinese Font */}
             <button
               type="button"
+              data-md-popover-trigger="cjk"
               className="properties-trigger md-cjk-table-trigger"
               onMouseDown={preventBlur}
-              onClick={(e) => toggleCjkPopover(e.currentTarget)}
+              onClick={(e) => togglePopover("cjk", e.currentTarget)}
             >
               <span>{isZh ? "中文字体" : "CJK font"}</span>
               <span
@@ -1654,9 +1939,9 @@ export default function TextStylePanel({
 
             {/* Cell Markdown Quick Formatting */}
             <div className="md-style-sublabel">
-              {isZh ? "单元格 Markdown" : "Cell Markdown"}
+              {isZh ? "单元格格式" : "Cell format"}
             </div>
-            <div className="md-style-btn-grid">
+            <div className="md-style-btn-grid cols-5">
               <button
                 type="button"
                 className="md-style-btn"
@@ -1664,7 +1949,7 @@ export default function TextStylePanel({
                 onMouseDown={preventBlur}
                 onClick={() => applyTableCellMarkdown({ type: "inline", kind: "bold" })}
               >
-                <strong>B</strong>
+                <IconBold />
               </button>
               <button
                 type="button"
@@ -1673,7 +1958,7 @@ export default function TextStylePanel({
                 onMouseDown={preventBlur}
                 onClick={() => applyTableCellMarkdown({ type: "inline", kind: "italic" })}
               >
-                <em>I</em>
+                <IconItalic />
               </button>
               <button
                 type="button"
@@ -1682,27 +1967,16 @@ export default function TextStylePanel({
                 onMouseDown={preventBlur}
                 onClick={() => applyTableCellMarkdown({ type: "inline", kind: "strike" })}
               >
-                <span className="md-strike-icon">S</span>
-              </button>
-              <button
-                type="button"
-                className="md-style-btn md-code-btn"
-                title={isZh ? "行内代码 `code`" : "Code"}
-                onMouseDown={preventBlur}
-                onClick={() => applyTableCellMarkdown({ type: "inline", kind: "code" })}
-              >
-                {"</>"}
+                <IconStrike />
               </button>
               <button
                 type="button"
                 className="md-style-btn"
-                title={isZh ? "荧光高亮 ==文字==" : "Highlight"}
+                title={isZh ? "行内代码 `code`" : "Code"}
                 onMouseDown={preventBlur}
-                onClick={() =>
-                  applyTableCellMarkdown({ type: "highlight", color: "yellow" })
-                }
+                onClick={() => applyTableCellMarkdown({ type: "inline", kind: "code" })}
               >
-                <span className="md-hl-icon">A</span>
+                <IconInlineCode />
               </button>
               <button
                 type="button"
@@ -1711,7 +1985,7 @@ export default function TextStylePanel({
                 onMouseDown={preventBlur}
                 onClick={() => applyTableCellMarkdown({ type: "block", kind: "task" })}
               >
-                ☑
+                <IconTaskList />
               </button>
             </div>
 
@@ -1738,7 +2012,7 @@ export default function TextStylePanel({
                 onMouseDown={preventBlur}
                 onClick={() => patchSelectedTableCells({ bg: null })}
               >
-                ×
+                <IconClearSwatch />
               </button>
             </div>
 
@@ -1765,14 +2039,8 @@ export default function TextStylePanel({
                 onMouseDown={preventBlur}
                 onClick={() => patchSelectedTableCells({ color: null })}
               >
-                ×
+                <IconClearSwatch />
               </button>
-            </div>
-
-            <div className="md-style-hint">
-              {isZh
-                ? "拖选多格可合并 · 单元格支持完整 Markdown"
-                : "Drag cells to merge · Markdown supported"}
             </div>
           </fieldset>,
           tableHostEl
