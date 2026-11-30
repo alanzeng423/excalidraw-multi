@@ -11,6 +11,8 @@ const metaKey = (id) => `meta:${id}`;
 const sceneKey = (id) => `scene:${id}`;
 const filesKey = (id) => `files:${id}`;
 const tombstoneKey = (id) => `tombstone:${id}`;
+const folderKey = (id) => `folder:${id}`;
+const folderTombstoneKey = (id) => `folder-tombstone:${id}`;
 const LIBRARY_KEY = "library:items";
 
 export async function loadLibraryData() {
@@ -57,11 +59,172 @@ export async function listTombstones() {
   return (await getMany(tKeys, store)).filter(Boolean);
 }
 
+export async function listFolders() {
+  const fKeys = (await keys(store)).filter(
+    (k) => typeof k === "string" && k.startsWith("folder:")
+  );
+  return (await getMany(fKeys, store))
+    .filter(Boolean)
+    .sort((a, b) => (a.name || "").localeCompare(b.name || "", "zh-CN") || a.createdAt - b.createdAt);
+}
+
+export async function listFolderTombstones() {
+  const tKeys = (await keys(store)).filter(
+    (k) => typeof k === "string" && k.startsWith("folder-tombstone:")
+  );
+  return (await getMany(tKeys, store)).filter(Boolean);
+}
+
+export async function createFolder(name, parentId = null, id = newId()) {
+  const cleanName = (name || "").trim() || "未命名文件夹";
+  const now = Date.now();
+  const folder = {
+    id,
+    name: cleanName,
+    parentId: parentId || null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await store(
+    "readwrite",
+    (objectStore) =>
+      new Promise((resolve, reject) => {
+        objectStore.put(folder, folderKey(id));
+        objectStore.delete(folderTombstoneKey(id));
+        objectStore.transaction.oncomplete = () => resolve();
+        objectStore.transaction.onerror = () =>
+          reject(objectStore.transaction.error);
+      })
+  );
+  notify("list");
+  return folder;
+}
+
+export function renameFolder(id, name) {
+  const cleanName = (name || "").trim();
+  if (!cleanName) return Promise.resolve(false);
+  return store(
+    "readwrite",
+    (objectStore) =>
+      new Promise((resolve, reject) => {
+        const req = objectStore.get(folderKey(id));
+        req.onsuccess = () => {
+          if (!req.result) return resolve(false);
+          objectStore.put(
+            { ...req.result, name: cleanName, updatedAt: Date.now() },
+            folderKey(id)
+          );
+          resolve(true);
+          notify("list");
+        };
+        req.onerror = () => reject(req.error);
+      })
+  );
+}
+
+export async function deleteFolder(id) {
+  const [folders, boards] = await Promise.all([listFolders(), listBoards()]);
+  const target = folders.find((f) => f.id === id);
+  if (!target) return false;
+  const fallbackParentId = target.parentId || null;
+  const now = Date.now();
+
+  await store(
+    "readwrite",
+    (objectStore) =>
+      new Promise((resolve, reject) => {
+        objectStore.delete(folderKey(id));
+        objectStore.put({ id, deletedAt: now }, folderTombstoneKey(id));
+
+        // Promote child folders & boards to parent folder so nothing is lost
+        for (const f of folders) {
+          if (f.parentId === id) {
+            objectStore.put(
+              { ...f, parentId: fallbackParentId, updatedAt: now },
+              folderKey(f.id)
+            );
+          }
+        }
+        for (const b of boards) {
+          if (b.folderId === id) {
+            objectStore.put(
+              { ...b, folderId: fallbackParentId, updatedAt: now },
+              metaKey(b.id)
+            );
+          }
+        }
+        objectStore.transaction.oncomplete = () => resolve();
+        objectStore.transaction.onerror = () =>
+          reject(objectStore.transaction.error);
+      })
+  );
+  notify("list");
+  return true;
+}
+
+export async function upsertFolderFromRemote(folder) {
+  await store(
+    "readwrite",
+    (objectStore) =>
+      new Promise((resolve, reject) => {
+        objectStore.put(folder, folderKey(folder.id));
+        objectStore.delete(folderTombstoneKey(folder.id));
+        objectStore.transaction.oncomplete = () => resolve();
+        objectStore.transaction.onerror = () =>
+          reject(objectStore.transaction.error);
+      })
+  );
+  notify("list");
+}
+
+export async function deleteFolderFromRemote(id, deletedAt) {
+  await store(
+    "readwrite",
+    (objectStore) =>
+      new Promise((resolve, reject) => {
+        objectStore.delete(folderKey(id));
+        objectStore.put({ id, deletedAt }, folderTombstoneKey(id));
+        objectStore.transaction.oncomplete = () => resolve();
+        objectStore.transaction.onerror = () =>
+          reject(objectStore.transaction.error);
+      })
+  );
+  notify("list");
+}
+
+export function moveBoard(id, folderId = null) {
+  const nextFolderId = folderId || null;
+  return store(
+    "readwrite",
+    (objectStore) =>
+      new Promise((resolve, reject) => {
+        const req = objectStore.get(metaKey(id));
+        req.onsuccess = () => {
+          if (!req.result) return resolve(false);
+          if ((req.result.folderId || null) === nextFolderId) return resolve(true);
+          objectStore.put(
+            { ...req.result, folderId: nextFolderId, updatedAt: Date.now() },
+            metaKey(id)
+          );
+          resolve(true);
+          notify("list", id);
+        };
+        req.onerror = () => reject(req.error);
+      })
+  );
+}
+
 export const getBoardMeta = (id) => get(metaKey(id), store);
 
-export async function createBoard(title = "Untitled", id = newId()) {
+export async function createBoard(title = "Untitled", id = newId(), folderId = null) {
   const now = Date.now();
-  const meta = { id, title, createdAt: now, updatedAt: now };
+  const meta = {
+    id,
+    title,
+    ...(folderId ? { folderId } : {}),
+    createdAt: now,
+    updatedAt: now,
+  };
   await store(
     "readwrite",
     (objectStore) =>
@@ -77,9 +240,21 @@ export async function createBoard(title = "Untitled", id = newId()) {
   return meta;
 }
 
-export async function createBoardWithData(title, scene, files, id = newId()) {
+export async function createBoardWithData(
+  title,
+  scene,
+  files,
+  id = newId(),
+  folderId = null
+) {
   const now = Date.now();
-  const meta = { id, title: title || "Untitled", createdAt: now, updatedAt: now };
+  const meta = {
+    id,
+    title: title || "Untitled",
+    ...(folderId ? { folderId } : {}),
+    createdAt: now,
+    updatedAt: now,
+  };
   await store(
     "readwrite",
     (objectStore) =>

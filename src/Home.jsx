@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   exportToCanvas,
@@ -9,10 +9,15 @@ import {
   channel,
   createBoard,
   createBoardWithData,
+  createFolder,
   deleteBoard,
+  deleteFolder,
   listBoards,
+  listFolders,
   loadBoard,
+  moveBoard,
   renameBoard,
+  renameFolder,
   stripAppState,
 } from "./storage";
 import {
@@ -25,6 +30,16 @@ import {
 } from "./webdav";
 
 const THEME_KEY = "excalidraw-multi:home-theme";
+const ACTIVE_FOLDER_KEY = "excalidraw-multi:active-folder";
+const LANG_KEY = "excalidraw-multi:lang";
+
+function detectIsZh() {
+  try {
+    const saved = localStorage.getItem(LANG_KEY);
+    if (saved) return saved === "zh-CN";
+  } catch {}
+  return typeof navigator !== "undefined" && /^zh/i.test(navigator.language || "");
+}
 
 const formatShortDate = (ts) =>
   new Date(ts).toLocaleString("en-US", {
@@ -354,8 +369,59 @@ function WebDAVModal({ config, onClose, onSavedAndSync }) {
   );
 }
 
+function FolderIcon({ open = false, size = 14 }) {
+  return open ? (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v1H7.5a2 2 0 0 0-1.9 1.4L3 18V6Z" />
+      <path d="M5.6 10.4A2 2 0 0 1 7.5 9h13.1a1.5 1.5 0 0 1 1.4 2l-2.2 7.5a2 2 0 0 1-1.9 1.5H4.5a1.5 1.5 0 0 1-1.4-2l2.5-7.6Z" />
+    </svg>
+  ) : (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9l-.81-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
+    </svg>
+  );
+}
+
 export default function Home() {
+  const isZh = useMemo(() => detectIsZh(), []);
   const [boards, setBoards] = useState(null);
+  const [folders, setFolders] = useState([]);
+  const [activeFolder, setActiveFolder] = useState(() => {
+    try {
+      return sessionStorage.getItem(ACTIVE_FOLDER_KEY) || "all";
+    } catch {
+      return "all";
+    }
+  });
+  const [collapsedFolders, setCollapsedFolders] = useState({});
+  const [creatingFolderParent, setCreatingFolderParent] = useState(undefined); // undefined=none, null=root, string=parentId
+  const [newFolderName, setNewFolderName] = useState("");
+  const [editingFolderId, setEditingFolderId] = useState(null);
+  const [editingFolderName, setEditingFolderName] = useState("");
+  const [dragBoardId, setDragBoardId] = useState(null);
+  const [dragOverTarget, setDragOverTarget] = useState(null); // "unfiled" | folderId
+  const [moveMenuBoardId, setMoveMenuBoardId] = useState(null);
+
   const [editingId, setEditingId] = useState(null);
   const [editingTitle, setEditingTitle] = useState("");
   const [query, setQuery] = useState("");
@@ -376,7 +442,11 @@ export default function Home() {
   const fileInputRef = useRef(null);
   const navigate = useNavigate();
 
-  const refresh = useCallback(() => listBoards().then(setBoards), []);
+  const refresh = useCallback(async () => {
+    const [bList, fList] = await Promise.all([listBoards(), listFolders()]);
+    setBoards(bList);
+    setFolders(fList);
+  }, []);
 
   const runManualSync = useCallback(
     async (overrideCfg) => {
@@ -434,6 +504,36 @@ export default function Home() {
   }, [dark]);
 
   useEffect(() => {
+    try {
+      sessionStorage.setItem(ACTIVE_FOLDER_KEY, activeFolder);
+    } catch {}
+  }, [activeFolder]);
+
+  // If the currently open folder no longer exists (e.g. deleted remotely), return to "all"
+  useEffect(() => {
+    if (
+      activeFolder !== "all" &&
+      activeFolder !== "unfiled" &&
+      folders.length >= 0 &&
+      boards !== null &&
+      !folders.some((f) => f.id === activeFolder)
+    ) {
+      setActiveFolder("all");
+    }
+  }, [activeFolder, folders, boards]);
+
+  useEffect(() => {
+    if (!moveMenuBoardId) return;
+    const onDown = (e) => {
+      if (!e.target.closest?.(".move-menu-wrap")) {
+        setMoveMenuBoardId(null);
+      }
+    };
+    window.addEventListener("pointerdown", onDown);
+    return () => window.removeEventListener("pointerdown", onDown);
+  }, [moveMenuBoardId]);
+
+  useEffect(() => {
     const onKeyDown = (e) => {
       if (
         e.key === "/" &&
@@ -449,8 +549,87 @@ export default function Home() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [davModalOpen]);
 
+  const folderMap = useMemo(() => {
+    const m = new Map();
+    for (const f of folders) m.set(f.id, f);
+    return m;
+  }, [folders]);
+
+  const childrenByParent = useMemo(() => {
+    const map = new Map();
+    for (const f of folders) {
+      const pid = f.parentId && folderMap.has(f.parentId) ? f.parentId : null;
+      if (!map.has(pid)) map.set(pid, []);
+      map.get(pid).push(f);
+    }
+    return map;
+  }, [folders, folderMap]);
+
+  const { totalCountByFolder, unfiledCount } = useMemo(() => {
+    const direct = new Map();
+    let unfiled = 0;
+    for (const b of boards || []) {
+      if (b.folderId && folderMap.has(b.folderId)) {
+        direct.set(b.folderId, (direct.get(b.folderId) || 0) + 1);
+      } else {
+        unfiled += 1;
+      }
+    }
+    const memo = new Map();
+    const calc = (fid, seen = new Set()) => {
+      if (memo.has(fid)) return memo.get(fid);
+      if (seen.has(fid)) return 0;
+      seen.add(fid);
+      let count = direct.get(fid) || 0;
+      for (const child of childrenByParent.get(fid) || []) {
+        count += calc(child.id, seen);
+      }
+      memo.set(fid, count);
+      return count;
+    };
+    for (const f of folders) calc(f.id);
+    return { totalCountByFolder: memo, unfiledCount: unfiled };
+  }, [boards, folders, folderMap, childrenByParent]);
+
+  const breadcrumbs = useMemo(() => {
+    if (activeFolder === "all" || activeFolder === "unfiled") return [];
+    const chain = [];
+    const seen = new Set();
+    let cur = folderMap.get(activeFolder);
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      chain.unshift(cur);
+      cur = cur.parentId ? folderMap.get(cur.parentId) : null;
+    }
+    return chain;
+  }, [activeFolder, folderMap]);
+
+  const flattenedFolders = useMemo(() => {
+    const out = [];
+    const walk = (parentId, depth, seen = new Set()) => {
+      for (const f of childrenByParent.get(parentId) || []) {
+        if (seen.has(f.id)) continue;
+        seen.add(f.id);
+        out.push({ ...f, depth });
+        walk(f.id, depth + 1, seen);
+      }
+    };
+    walk(null, 0);
+    return out;
+  }, [childrenByParent]);
+
+  const currentFolderId =
+    activeFolder !== "all" && activeFolder !== "unfiled" ? activeFolder : null;
+
+  const currentSubfolders = useMemo(() => {
+    if (query.trim()) return [];
+    if (activeFolder === "unfiled") return [];
+    if (activeFolder === "all") return [];
+    return childrenByParent.get(activeFolder) || [];
+  }, [activeFolder, childrenByParent, query]);
+
   const handleCreate = async (inNewTab) => {
-    const board = await createBoard(formatBoardDate());
+    const board = await createBoard(formatBoardDate(), undefined, currentFolderId);
     scheduleAutoSync(2000);
     if (inNewTab) {
       window.open(`/board/${board.id}`, "_blank");
@@ -472,7 +651,9 @@ export default function Home() {
       const board = await createBoardWithData(
         baseName || "Imported Board",
         scene,
-        data.files || {}
+        data.files || {},
+        undefined,
+        currentFolderId
       );
       scheduleAutoSync(2000);
       navigate(`/board/${board.id}`);
@@ -492,16 +673,258 @@ export default function Home() {
   };
 
   const handleDelete = async (board) => {
-    if (confirm(`Delete "${board.title}"? This cannot be undone.`)) {
+    const msg = isZh
+      ? `确定删除画板「${board.title}」吗？此操作无法撤销。`
+      : `Delete "${board.title}"? This cannot be undone.`;
+    if (confirm(msg)) {
       await deleteBoard(board.id);
       scheduleAutoSync(2000);
       refresh();
     }
   };
 
-  const filtered = (boards || []).filter(
-    (b) => !query || b.title.toLowerCase().includes(query.toLowerCase())
-  );
+  const startCreateFolder = (parentId = null) => {
+    if (parentId) {
+      setCollapsedFolders((prev) => ({ ...prev, [parentId]: false }));
+    }
+    setCreatingFolderParent(parentId);
+    setNewFolderName("");
+  };
+
+  const handleCreateFolderSubmit = async () => {
+    const name = newFolderName.trim();
+    const parentId = creatingFolderParent ?? null;
+    setCreatingFolderParent(undefined);
+    setNewFolderName("");
+    if (!name) return;
+    const created = await createFolder(name, parentId);
+    scheduleAutoSync(2000);
+    await refresh();
+    setActiveFolder(created.id);
+  };
+
+  const handleRenameFolderSubmit = async (id) => {
+    const trimmed = editingFolderName.trim();
+    setEditingFolderId(null);
+    if (trimmed) {
+      await renameFolder(id, trimmed);
+      scheduleAutoSync(2000);
+      await refresh();
+    }
+  };
+
+  const handleDeleteFolder = async (folder) => {
+    const msg = isZh
+      ? `确定删除文件夹「${folder.name}」吗？其中的画板不会被删除，将自动移至上级目录。`
+      : `Delete folder "${folder.name}"? Boards inside will be kept and moved to the parent folder.`;
+    if (!confirm(msg)) return;
+    const fallback = folder.parentId || "all";
+    await deleteFolder(folder.id);
+    if (activeFolder === folder.id) {
+      setActiveFolder(fallback);
+    }
+    scheduleAutoSync(2000);
+    await refresh();
+  };
+
+  const handleMoveBoard = async (boardId, targetFolderId) => {
+    setMoveMenuBoardId(null);
+    await moveBoard(boardId, targetFolderId || null);
+    scheduleAutoSync(2000);
+    await refresh();
+  };
+
+  const handleBoardDragStart = (e, boardId) => {
+    setDragBoardId(boardId);
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/x-board-id", boardId);
+  };
+
+  const handleBoardDragEnd = () => {
+    setDragBoardId(null);
+    setDragOverTarget(null);
+  };
+
+  const handleFolderDragOver = (e, targetKey) => {
+    if (!dragBoardId && !e.dataTransfer.types?.includes("text/x-board-id")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    if (dragOverTarget !== targetKey) setDragOverTarget(targetKey);
+  };
+
+  const handleFolderDrop = async (e, targetFolderId) => {
+    e.preventDefault();
+    const droppedId = e.dataTransfer.getData("text/x-board-id") || dragBoardId;
+    setDragBoardId(null);
+    setDragOverTarget(null);
+    if (!droppedId) return;
+    await handleMoveBoard(droppedId, targetFolderId);
+  };
+
+  const filtered = useMemo(() => {
+    const list = boards || [];
+    const q = query.trim().toLowerCase();
+    if (q) {
+      return list.filter((b) => b.title.toLowerCase().includes(q));
+    }
+    if (activeFolder === "all") return list;
+    if (activeFolder === "unfiled") {
+      return list.filter((b) => !b.folderId || !folderMap.has(b.folderId));
+    }
+    return list.filter((b) => b.folderId === activeFolder);
+  }, [boards, query, activeFolder, folderMap]);
+
+  const renderFolderNodes = (parentId = null, depth = 0) => {
+    const items = childrenByParent.get(parentId) || [];
+    const showNewHere = creatingFolderParent === parentId;
+
+    return (
+      <>
+        {items.map((folder) => {
+          const kids = childrenByParent.get(folder.id) || [];
+          const hasKids = kids.length > 0 || creatingFolderParent === folder.id;
+          const isCollapsed = Boolean(collapsedFolders[folder.id]);
+          const isActive = activeFolder === folder.id && !query.trim();
+          const isDragOver = dragOverTarget === folder.id;
+          const count = totalCountByFolder.get(folder.id) || 0;
+
+          return (
+            <div key={folder.id} className="folder-tree-branch">
+              <div
+                className={`folder-item ${isActive ? "active" : ""} ${isDragOver ? "is-drag-over" : ""}`}
+                style={{ paddingLeft: `${8 + depth * 14}px` }}
+                onClick={() => {
+                  setQuery("");
+                  setActiveFolder(folder.id);
+                }}
+                onDragOver={(e) => handleFolderDragOver(e, folder.id)}
+                onDragLeave={() => {
+                  if (dragOverTarget === folder.id) setDragOverTarget(null);
+                }}
+                onDrop={(e) => handleFolderDrop(e, folder.id)}
+              >
+                <button
+                  type="button"
+                  className={`folder-chevron ${hasKids ? "" : "is-empty"} ${isCollapsed ? "is-collapsed" : ""}`}
+                  aria-label={isCollapsed ? "Expand" : "Collapse"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!hasKids) return;
+                    setCollapsedFolders((prev) => ({
+                      ...prev,
+                      [folder.id]: !prev[folder.id],
+                    }));
+                  }}
+                >
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </button>
+
+                <span className="folder-icon-wrap">
+                  <FolderIcon open={isActive} size={14} />
+                </span>
+
+                {editingFolderId === folder.id ? (
+                  <input
+                    className="folder-inline-input"
+                    autoFocus
+                    value={editingFolderName}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => setEditingFolderName(e.target.value)}
+                    onBlur={() => handleRenameFolderSubmit(folder.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") handleRenameFolderSubmit(folder.id);
+                      if (e.key === "Escape") setEditingFolderId(null);
+                    }}
+                  />
+                ) : (
+                  <span className="folder-name" title={folder.name}>
+                    {folder.name}
+                  </span>
+                )}
+
+                {editingFolderId !== folder.id && (
+                  <>
+                    <span className="folder-count">{count}</span>
+                    <span
+                      className="folder-row-actions"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        className="folder-act-btn"
+                        title={isZh ? "新建子文件夹" : "New subfolder"}
+                        aria-label={isZh ? "新建子文件夹" : "New subfolder"}
+                        onClick={() => startCreateFolder(folder.id)}
+                      >
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                          <path d="M12 5v14M5 12h14" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        className="folder-act-btn"
+                        title={isZh ? "重命名" : "Rename"}
+                        aria-label={isZh ? "重命名" : "Rename"}
+                        onClick={() => {
+                          setEditingFolderId(folder.id);
+                          setEditingFolderName(folder.name);
+                        }}
+                      >
+                        <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        className="folder-act-btn danger"
+                        title={isZh ? "删除文件夹" : "Delete folder"}
+                        aria-label={isZh ? "删除文件夹" : "Delete folder"}
+                        onClick={() => handleDeleteFolder(folder)}
+                      >
+                        <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" />
+                        </svg>
+                      </button>
+                    </span>
+                  </>
+                )}
+              </div>
+
+              {!isCollapsed && hasKids && renderFolderNodes(folder.id, depth + 1)}
+            </div>
+          );
+        })}
+
+        {showNewHere && (
+          <div
+            className="folder-item is-creating"
+            style={{ paddingLeft: `${22 + depth * 14}px` }}
+          >
+            <span className="folder-icon-wrap">
+              <FolderIcon size={14} />
+            </span>
+            <input
+              className="folder-inline-input"
+              autoFocus
+              placeholder={isZh ? "输入文件夹名称…" : "Folder name…"}
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              onBlur={handleCreateFolderSubmit}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") handleCreateFolderSubmit();
+                if (e.key === "Escape") {
+                  setCreatingFolderParent(undefined);
+                  setNewFolderName("");
+                }
+              }}
+            />
+          </div>
+        )}
+      </>
+    );
+  };
 
   return (
     <div className={`canvas-page ${dark ? "theme-dark" : ""}`}>
@@ -764,227 +1187,529 @@ export default function Home() {
           <div className="welcome-center">
             <p className="sketch-hint">Loading…</p>
           </div>
-        ) : boards.length === 0 ? (
-          <section className="welcome-center">
-            <div className="welcome-logo">
-              <svg
-                width="40"
-                height="40"
-                viewBox="0 0 48 48"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <rect x="6" y="8" width="36" height="28" rx="5" />
-                <path d="M14 26c3-7 7-10 10-4s7 3 10-6" />
-                <circle cx="16" cy="16" r="2" fill="currentColor" />
-                <path d="M18 41h12" />
-              </svg>
-              <h1>No boards yet</h1>
-              <p>Create a canvas or import an .excalidraw file</p>
-            </div>
-
-            <div className="welcome-actions">
-              <button
-                className="welcome-item primary-item"
-                type="button"
-                onClick={() => handleCreate(false)}
-              >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.1"
-                  strokeLinecap="round"
-                >
-                  <path d="M12 5v14M5 12h14" />
-                </svg>
-                <span>New board</span>
-              </button>
-
-              <button
-                className="welcome-item"
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M12 3v12" />
-                  <path d="m7 10 5 5 5-5" />
-                  <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
-                </svg>
-                <span>Import file</span>
-              </button>
-            </div>
-          </section>
-        ) : filtered.length === 0 ? (
-          <section className="welcome-center compact">
-            <p className="sketch-hint">No boards matching “{query}”</p>
-            <button
-              className="tool-btn outline"
-              type="button"
-              onClick={() => setQuery("")}
-            >
-              Clear search
-            </button>
-          </section>
         ) : (
-          <section className="boards-section">
-            <ul className="board-grid" data-testid="board-list">
-              {filtered.map((board) => (
-                <li className="board-tile" key={board.id}>
-                  <a
-                    className="tile-preview-link"
-                    href={`/board/${board.id}`}
-                    onClick={(e) => {
-                      if (
-                        !e.metaKey &&
-                        !e.ctrlKey &&
-                        !e.shiftKey &&
-                        e.button === 0
-                      ) {
-                        e.preventDefault();
-                        navigate(`/board/${board.id}`);
-                      }
-                    }}
+          <div className="workspace-layout">
+            <aside className="island folder-sidebar" aria-label={isZh ? "文件夹目录" : "Folder directory"}>
+              <div className="folder-nav-group">
+                <button
+                  type="button"
+                  className={`folder-item ${activeFolder === "all" && !query.trim() ? "active" : ""}`}
+                  onClick={() => {
+                    setQuery("");
+                    setActiveFolder("all");
+                  }}
+                >
+                  <span className="folder-icon-wrap">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                      <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                      <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                      <rect x="14" y="14" width="7" height="7" rx="1.5" />
+                    </svg>
+                  </span>
+                  <span className="folder-name">{isZh ? "全部画板" : "All boards"}</span>
+                  <span className="folder-count">{boards.length}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className={`folder-item ${activeFolder === "unfiled" && !query.trim() ? "active" : ""} ${dragOverTarget === "unfiled" ? "is-drag-over" : ""}`}
+                  onClick={() => {
+                    setQuery("");
+                    setActiveFolder("unfiled");
+                  }}
+                  onDragOver={(e) => handleFolderDragOver(e, "unfiled")}
+                  onDragLeave={() => {
+                    if (dragOverTarget === "unfiled") setDragOverTarget(null);
+                  }}
+                  onDrop={(e) => handleFolderDrop(e, null)}
+                >
+                  <span className="folder-icon-wrap">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M22 12h-6l-2 3h-4l-2-3H2" />
+                      <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z" />
+                    </svg>
+                  </span>
+                  <span className="folder-name">{isZh ? "未归类" : "Unfiled"}</span>
+                  <span className="folder-count">{unfiledCount}</span>
+                </button>
+              </div>
+
+              <div className="folder-section-head">
+                <span>{isZh ? "文件夹" : "Folders"}</span>
+                <button
+                  type="button"
+                  className="folder-add-btn"
+                  title={isZh ? "新建文件夹" : "New folder"}
+                  aria-label={isZh ? "新建文件夹" : "New folder"}
+                  onClick={() => startCreateFolder(null)}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
+                </button>
+              </div>
+
+              <div className="folder-tree-list">
+                {folders.length === 0 && creatingFolderParent === undefined ? (
+                  <button
+                    type="button"
+                    className="folder-empty-cta"
+                    onClick={() => startCreateFolder(null)}
                   >
-                    <BoardPreview
-                      boardId={board.id}
-                      updatedAt={board.updatedAt}
-                      dark={dark}
-                    />
-                  </a>
+                    + {isZh ? "新建第一个文件夹" : "Create first folder"}
+                  </button>
+                ) : (
+                  renderFolderNodes(null, 0)
+                )}
+              </div>
+            </aside>
 
-                  <div className="tile-body">
-                    {editingId === board.id ? (
-                      <input
-                        className="tile-rename"
-                        autoFocus
-                        value={editingTitle}
-                        onChange={(e) => setEditingTitle(e.target.value)}
-                        onBlur={() => handleRenameSubmit(board.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") handleRenameSubmit(board.id);
-                          if (e.key === "Escape") setEditingId(null);
-                        }}
-                      />
-                    ) : (
-                      <a
-                        className="tile-title"
-                        href={`/board/${board.id}`}
-                        onClick={(e) => {
-                          if (
-                            !e.metaKey &&
-                            !e.ctrlKey &&
-                            !e.shiftKey &&
-                            e.button === 0
-                          ) {
-                            e.preventDefault();
-                            navigate(`/board/${board.id}`);
-                          }
-                        }}
+            <div className="workspace-content">
+              <div className="workspace-bar">
+                <nav className="folder-breadcrumbs" aria-label={isZh ? "当前路径" : "Breadcrumb"}>
+                  {query.trim() ? (
+                    <span className="crumb-current">
+                      {isZh ? `搜索“${query.trim()}”` : `Search “${query.trim()}”`}
+                      <span className="crumb-count">{filtered.length}</span>
+                    </span>
+                  ) : activeFolder === "all" ? (
+                    <span className="crumb-current">
+                      {isZh ? "全部画板" : "All boards"}
+                      <span className="crumb-count">{boards.length}</span>
+                    </span>
+                  ) : activeFolder === "unfiled" ? (
+                    <span className="crumb-current">
+                      {isZh ? "未归类" : "Unfiled"}
+                      <span className="crumb-count">{unfiledCount}</span>
+                    </span>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="crumb-link"
+                        onClick={() => setActiveFolder("all")}
                       >
-                        {board.title}
-                      </a>
-                    )}
+                        {isZh ? "全部画板" : "All"}
+                      </button>
+                      {breadcrumbs.map((f, idx) => (
+                        <span key={f.id} className="crumb-seg">
+                          <span className="crumb-sep" aria-hidden="true">/</span>
+                          {idx === breadcrumbs.length - 1 ? (
+                            <span className="crumb-current">
+                              {f.name}
+                              <span className="crumb-count">{filtered.length}</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="crumb-link"
+                              onClick={() => setActiveFolder(f.id)}
+                            >
+                              {f.name}
+                            </button>
+                          )}
+                        </span>
+                      ))}
+                    </>
+                  )}
+                </nav>
 
-                    <div className="tile-footer">
-                      <span
-                        className="tile-meta"
-                        title={`Created ${formatShortDate(board.createdAt)}`}
-                      >
-                        {formatShortDate(board.updatedAt)}
+                {!query.trim() && activeFolder !== "unfiled" && (
+                  <div className="workspace-bar-actions">
+                    <button
+                      type="button"
+                      className="tool-btn outline compact-btn"
+                      onClick={() => startCreateFolder(currentFolderId)}
+                    >
+                      <FolderIcon size={13} />
+                      <span>
+                        {currentFolderId
+                          ? isZh
+                            ? "新建子文件夹"
+                            : "New subfolder"
+                          : isZh
+                            ? "新建文件夹"
+                            : "New folder"}
                       </span>
-
-                      <div className="tile-actions">
-                        <a
-                          className="tile-icon-btn"
-                          href={`/board/${board.id}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          title="Open in new tab"
-                          aria-label="Open in new tab"
-                        >
-                          <svg
-                            width="13"
-                            height="13"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.9"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <path d="M15 3h6v6" />
-                            <path d="M10 14 21 3" />
-                            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-                          </svg>
-                        </a>
-                        <button
-                          className="tile-icon-btn"
-                          type="button"
-                          title="Rename"
-                          aria-label="Rename"
-                          onClick={() => {
-                            setEditingId(board.id);
-                            setEditingTitle(board.title);
-                          }}
-                        >
-                          <svg
-                            width="13"
-                            height="13"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.9"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <path d="M12 20h9" />
-                            <path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z" />
-                          </svg>
-                        </button>
-                        <button
-                          className="tile-icon-btn danger"
-                          type="button"
-                          title="Delete"
-                          aria-label="Delete"
-                          onClick={() => handleDelete(board)}
-                        >
-                          <svg
-                            width="13"
-                            height="13"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.9"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <path d="M3 6h18" />
-                            <path d="M8 6V4h8v2" />
-                            <path d="M19 6l-1 14H6L5 6" />
-                          </svg>
-                        </button>
-                      </div>
-                    </div>
+                    </button>
                   </div>
-                </li>
-              ))}
-            </ul>
-          </section>
+                )}
+              </div>
+
+              {currentSubfolders.length > 0 && (
+                <div className="subfolder-grid">
+                  {currentSubfolders.map((sub) => (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      className={`island subfolder-card ${dragOverTarget === sub.id ? "is-drag-over" : ""}`}
+                      onClick={() => setActiveFolder(sub.id)}
+                      onDragOver={(e) => handleFolderDragOver(e, sub.id)}
+                      onDragLeave={() => {
+                        if (dragOverTarget === sub.id) setDragOverTarget(null);
+                      }}
+                      onDrop={(e) => handleFolderDrop(e, sub.id)}
+                    >
+                      <span className="subfolder-icon">
+                        <FolderIcon size={16} />
+                      </span>
+                      <span className="subfolder-name">{sub.name}</span>
+                      <span className="subfolder-count">
+                        {totalCountByFolder.get(sub.id) || 0}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {boards.length === 0 && activeFolder === "all" && !query.trim() ? (
+                <section className="welcome-center">
+                  <div className="welcome-logo">
+                    <svg
+                      width="40"
+                      height="40"
+                      viewBox="0 0 48 48"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <rect x="6" y="8" width="36" height="28" rx="5" />
+                      <path d="M14 26c3-7 7-10 10-4s7 3 10-6" />
+                      <circle cx="16" cy="16" r="2" fill="currentColor" />
+                      <path d="M18 41h12" />
+                    </svg>
+                    <h1>{isZh ? "还没有画板" : "No boards yet"}</h1>
+                    <p>
+                      {isZh
+                        ? "创建新画板，或导入 .excalidraw 文件"
+                        : "Create a canvas or import an .excalidraw file"}
+                    </p>
+                  </div>
+
+                  <div className="welcome-actions">
+                    <button
+                      className="welcome-item primary-item"
+                      type="button"
+                      onClick={() => handleCreate(false)}
+                    >
+                      <svg
+                        width="16"
+                        height="16"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.1"
+                        strokeLinecap="round"
+                      >
+                        <path d="M12 5v14M5 12h14" />
+                      </svg>
+                      <span>{isZh ? "新建画板" : "New board"}</span>
+                    </button>
+
+                    <button
+                      className="welcome-item"
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <svg
+                        width="15"
+                        height="15"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M12 3v12" />
+                        <path d="m7 10 5 5 5-5" />
+                        <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+                      </svg>
+                      <span>{isZh ? "导入文件" : "Import file"}</span>
+                    </button>
+                  </div>
+                </section>
+              ) : filtered.length === 0 ? (
+                <section className="welcome-center compact">
+                  {query.trim() ? (
+                    <>
+                      <p className="sketch-hint">
+                        {isZh ? `未找到包含“${query}”的画板` : `No boards matching “${query}”`}
+                      </p>
+                      <button
+                        className="tool-btn outline"
+                        type="button"
+                        onClick={() => setQuery("")}
+                      >
+                        {isZh ? "清空搜索" : "Clear search"}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <p className="sketch-hint">
+                        {currentFolderId
+                          ? isZh
+                            ? "该文件夹中还没有画板，可直接新建或从左侧/列表拖入"
+                            : "No boards in this folder yet. Create one or drag boards here."
+                          : isZh
+                            ? "暂无未归类画板"
+                            : "No unfiled boards"}
+                      </p>
+                      <button
+                        className="tool-btn primary"
+                        type="button"
+                        onClick={() => handleCreate(false)}
+                      >
+                        {currentFolderId
+                          ? isZh
+                            ? "在此文件夹新建画板"
+                            : "New board here"
+                          : isZh
+                            ? "新建画板"
+                            : "New board"}
+                      </button>
+                    </>
+                  )}
+                </section>
+              ) : (
+                <section className="boards-section">
+                  <ul className="board-grid" data-testid="board-list">
+                    {filtered.map((board) => {
+                      const boardFolder =
+                        board.folderId && folderMap.has(board.folderId)
+                          ? folderMap.get(board.folderId)
+                          : null;
+                      const showFolderPill =
+                        boardFolder && (activeFolder === "all" || Boolean(query.trim()));
+                      return (
+                        <li
+                          className={`board-tile ${dragBoardId === board.id ? "is-dragging" : ""}`}
+                          key={board.id}
+                          draggable={editingId !== board.id}
+                          onDragStart={(e) => handleBoardDragStart(e, board.id)}
+                          onDragEnd={handleBoardDragEnd}
+                        >
+                          <a
+                            className="tile-preview-link"
+                            href={`/board/${board.id}`}
+                            onClick={(e) => {
+                              if (
+                                !e.metaKey &&
+                                !e.ctrlKey &&
+                                !e.shiftKey &&
+                                e.button === 0
+                              ) {
+                                e.preventDefault();
+                                navigate(`/board/${board.id}`);
+                              }
+                            }}
+                          >
+                            <BoardPreview
+                              boardId={board.id}
+                              updatedAt={board.updatedAt}
+                              dark={dark}
+                            />
+                          </a>
+
+                          <div className="tile-body">
+                            {editingId === board.id ? (
+                              <input
+                                className="tile-rename"
+                                autoFocus
+                                value={editingTitle}
+                                onChange={(e) => setEditingTitle(e.target.value)}
+                                onBlur={() => handleRenameSubmit(board.id)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") handleRenameSubmit(board.id);
+                                  if (e.key === "Escape") setEditingId(null);
+                                }}
+                              />
+                            ) : (
+                              <div className="tile-title-row">
+                                <a
+                                  className="tile-title"
+                                  href={`/board/${board.id}`}
+                                  onClick={(e) => {
+                                    if (
+                                      !e.metaKey &&
+                                      !e.ctrlKey &&
+                                      !e.shiftKey &&
+                                      e.button === 0
+                                    ) {
+                                      e.preventDefault();
+                                      navigate(`/board/${board.id}`);
+                                    }
+                                  }}
+                                >
+                                  {board.title}
+                                </a>
+                                {showFolderPill && (
+                                  <button
+                                    type="button"
+                                    className="tile-folder-tag"
+                                    title={boardFolder.name}
+                                    onClick={() => {
+                                      setQuery("");
+                                      setActiveFolder(boardFolder.id);
+                                    }}
+                                  >
+                                    <FolderIcon size={11} />
+                                    <span>{boardFolder.name}</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            <div className="tile-footer">
+                              <span
+                                className="tile-meta"
+                                title={`Created ${formatShortDate(board.createdAt)}`}
+                              >
+                                {formatShortDate(board.updatedAt)}
+                              </span>
+
+                              <div className="tile-actions">
+                                <div className="move-menu-wrap">
+                                  <button
+                                    className={`tile-icon-btn ${moveMenuBoardId === board.id ? "active" : ""}`}
+                                    type="button"
+                                    title={isZh ? "移动到文件夹" : "Move to folder"}
+                                    aria-label={isZh ? "移动到文件夹" : "Move to folder"}
+                                    onClick={() =>
+                                      setMoveMenuBoardId((cur) =>
+                                        cur === board.id ? null : board.id
+                                      )
+                                    }
+                                  >
+                                    <FolderIcon size={13} />
+                                  </button>
+                                  {moveMenuBoardId === board.id && (
+                                    <div className="island move-popover" role="menu">
+                                      <div className="move-popover-head">
+                                        {isZh ? "移动到…" : "Move to…"}
+                                      </div>
+                                      <button
+                                        type="button"
+                                        className={`move-option ${!board.folderId ? "active" : ""}`}
+                                        onClick={() => handleMoveBoard(board.id, null)}
+                                      >
+                                        <span>{isZh ? "未归类（根目录）" : "Unfiled (Root)"}</span>
+                                        {!board.folderId && <span className="move-check">✓</span>}
+                                      </button>
+                                      {flattenedFolders.map((f) => (
+                                        <button
+                                          key={f.id}
+                                          type="button"
+                                          className={`move-option ${board.folderId === f.id ? "active" : ""}`}
+                                          style={{ paddingLeft: `${10 + f.depth * 14}px` }}
+                                          onClick={() => handleMoveBoard(board.id, f.id)}
+                                        >
+                                          <span className="move-option-label">
+                                            <FolderIcon size={12} />
+                                            <span>{f.name}</span>
+                                          </span>
+                                          {board.folderId === f.id && (
+                                            <span className="move-check">✓</span>
+                                          )}
+                                        </button>
+                                      ))}
+                                      <button
+                                        type="button"
+                                        className="move-option is-create"
+                                        onClick={() => {
+                                          setMoveMenuBoardId(null);
+                                          startCreateFolder(null);
+                                        }}
+                                      >
+                                        + {isZh ? "新建文件夹…" : "New folder…"}
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+
+                                <a
+                                  className="tile-icon-btn"
+                                  href={`/board/${board.id}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  title={isZh ? "新标签页打开" : "Open in new tab"}
+                                  aria-label={isZh ? "新标签页打开" : "Open in new tab"}
+                                >
+                                  <svg
+                                    width="13"
+                                    height="13"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="1.9"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  >
+                                    <path d="M15 3h6v6" />
+                                    <path d="M10 14 21 3" />
+                                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                                  </svg>
+                                </a>
+                                <button
+                                  className="tile-icon-btn"
+                                  type="button"
+                                  title={isZh ? "重命名" : "Rename"}
+                                  aria-label={isZh ? "重命名" : "Rename"}
+                                  onClick={() => {
+                                    setEditingId(board.id);
+                                    setEditingTitle(board.title);
+                                  }}
+                                >
+                                  <svg
+                                    width="13"
+                                    height="13"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="1.9"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  >
+                                    <path d="M12 20h9" />
+                                    <path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                                  </svg>
+                                </button>
+                                <button
+                                  className="tile-icon-btn danger"
+                                  type="button"
+                                  title={isZh ? "删除" : "Delete"}
+                                  aria-label={isZh ? "删除" : "Delete"}
+                                  onClick={() => handleDelete(board)}
+                                >
+                                  <svg
+                                    width="13"
+                                    height="13"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="1.9"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  >
+                                    <path d="M3 6h18" />
+                                    <path d="M8 6V4h8v2" />
+                                    <path d="M19 6l-1 14H6L5 6" />
+                                  </svg>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
+            </div>
+          </div>
         )}
       </main>
 

@@ -5,13 +5,17 @@ import {
 } from "@excalidraw/excalidraw";
 import {
   deleteBoardFromRemote,
+  deleteFolderFromRemote,
   listBoards,
+  listFolders,
+  listFolderTombstones,
   listTombstones,
   loadBoard,
   loadLibraryData,
   saveLibraryData,
   stripAppState,
   upsertBoardFromRemote,
+  upsertFolderFromRemote,
 } from "./storage";
 
 const CONFIG_KEY = "excalidraw-multi:webdav-config";
@@ -211,7 +215,7 @@ async function runSync(config) {
   const { indexUrl, libraryUrl, boardUrl } = getRemotePaths(config);
 
   // 1. Fetch remote index.json
-  let remoteIndex = { version: 1, boards: {}, libraryUpdatedAt: 0 };
+  let remoteIndex = { version: 1, boards: {}, folders: {}, libraryUpdatedAt: 0 };
   let remoteIndexExists = false;
   const idxRes = await davFetch(config, indexUrl, { method: "GET" });
   if (idxRes.status === 200) {
@@ -222,36 +226,91 @@ async function runSync(config) {
         remoteIndex = {
           version: 1,
           boards: { ...parsed.boards },
+          folders: parsed.folders && typeof parsed.folders === "object" ? { ...parsed.folders } : {},
           libraryUpdatedAt: Number(parsed.libraryUpdatedAt) || 0,
         };
       }
     } catch {
-      remoteIndex = { version: 1, boards: {}, libraryUpdatedAt: 0 };
+      remoteIndex = { version: 1, boards: {}, folders: {}, libraryUpdatedAt: 0 };
     }
   } else if (idxRes.status !== 404) {
     throw new Error(await formatDavError(idxRes, "Read index.json"));
   }
 
-  // 2. Load local boards & tombstones
-  const [localBoards, localTombstones] = await Promise.all([
-    listBoards(),
-    listTombstones(),
-  ]);
+  // 2. Load local boards, folders & tombstones
+  const [localBoards, localTombstones, localFolders, localFolderTombstones] =
+    await Promise.all([
+      listBoards(),
+      listTombstones(),
+      listFolders(),
+      listFolderTombstones(),
+    ]);
   const localMap = new Map(localBoards.map((b) => [b.id, b]));
   const tombstoneMap = new Map(localTombstones.map((t) => [t.id, t]));
+  const localFolderMap = new Map(localFolders.map((f) => [f.id, f]));
+  const folderTombMap = new Map(localFolderTombstones.map((t) => [t.id, t]));
 
   const allIds = new Set([
     ...localMap.keys(),
     ...tombstoneMap.keys(),
     ...Object.keys(remoteIndex.boards || {}),
   ]);
+  const allFolderIds = new Set([
+    ...localFolderMap.keys(),
+    ...folderTombMap.keys(),
+    ...Object.keys(remoteIndex.folders || {}),
+  ]);
 
   const nextRemoteBoards = { ...(remoteIndex.boards || {}) };
+  const nextRemoteFolders = { ...(remoteIndex.folders || {}) };
   let pulled = 0;
   let pushed = 0;
   let deletedLocal = 0;
   let deletedRemote = 0;
   let remoteDirty = !remoteIndexExists;
+
+  // 2.5 Two-way LWW merge for folders
+  for (const fid of allFolderIds) {
+    const lf = localFolderMap.get(fid) || null;
+    const lt = folderTombMap.get(fid) || null;
+    const rf = remoteIndex.folders?.[fid] || null;
+
+    const localTs = lf ? lf.updatedAt || 0 : lt ? lt.deletedAt || 0 : 0;
+    const localDeleted = !lf && Boolean(lt);
+    const remoteTs = rf
+      ? rf.deletedAt
+        ? rf.deletedAt
+        : rf.updatedAt || 0
+      : 0;
+    const remoteDeleted = Boolean(rf?.deletedAt);
+
+    if (rf && remoteTs > localTs) {
+      if (remoteDeleted) {
+        await deleteFolderFromRemote(fid, remoteTs);
+      } else {
+        await upsertFolderFromRemote({
+          id: fid,
+          name: rf.name || "Untitled",
+          parentId: rf.parentId || null,
+          createdAt: rf.createdAt || remoteTs,
+          updatedAt: rf.updatedAt || remoteTs,
+        });
+      }
+    } else if ((lf || lt) && localTs > remoteTs) {
+      if (localDeleted) {
+        nextRemoteFolders[fid] = { id: fid, deletedAt: localTs };
+      } else if (lf) {
+        nextRemoteFolders[fid] = {
+          id: lf.id,
+          name: lf.name,
+          parentId: lf.parentId || null,
+          createdAt: lf.createdAt,
+          updatedAt: lf.updatedAt,
+        };
+      }
+      remoteDirty = true;
+    }
+  }
 
   // 3. Two-way LWW merge per board (sequential to respect server rate limits)
   for (const id of allIds) {
@@ -284,6 +343,7 @@ async function runSync(config) {
           const meta = {
             id,
             title: remoteEntry.title || "Untitled",
+            ...(remoteEntry.folderId ? { folderId: remoteEntry.folderId } : {}),
             createdAt: remoteEntry.createdAt || remoteTs,
             updatedAt: remoteEntry.updatedAt || remoteTs,
           };
@@ -340,6 +400,7 @@ async function runSync(config) {
         nextRemoteBoards[id] = {
           id: localBoard.id,
           title: localBoard.title,
+          ...(localBoard.folderId ? { folderId: localBoard.folderId } : {}),
           createdAt: localBoard.createdAt,
           updatedAt: localBoard.updatedAt,
         };
@@ -420,6 +481,7 @@ async function runSync(config) {
           version: 1,
           updatedAt: Date.now(),
           libraryUpdatedAt: nextLibraryUpdatedAt,
+          folders: nextRemoteFolders,
           boards: nextRemoteBoards,
         },
         null,
