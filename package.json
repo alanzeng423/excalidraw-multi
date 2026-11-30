@@ -6,6 +6,7 @@
     "dev": "vite",
     "build": "cf build",
     "preview": "vite preview",
+    "test": "node --test tests/*.test.mjs",
     "deploy": "cf deploy",
     "deploy:dry-run": "cf deploy --dry-run"
   },

@@ -31,6 +31,12 @@ import {
   syncWithWebDAV,
   testWebDAVConnection,
 } from "./webdav";
+import {
+  filterVisibleBoards,
+  formatDeleteBoardsConfirm,
+  pruneSelectionToVisible,
+  resolveVisibleTargets,
+} from "./selectionCore";
 
 const THEME_KEY = "excalidraw-multi:home-theme";
 const ACTIVE_FOLDER_KEY = "excalidraw-multi:active-folder";
@@ -743,32 +749,85 @@ export default function Home() {
     await refresh();
   };
 
+  const filtered = useMemo(
+    () => filterVisibleBoards(boards || [], folders, activeFolder, query),
+    [boards, folders, activeFolder, query]
+  );
+
+  const visibleSelectedIds = useMemo(
+    () => pruneSelectionToVisible(selectedIds, filtered),
+    [selectedIds, filtered]
+  );
+
   const handleMoveBoards = async (ids, targetFolderId) => {
-    const list = Array.from(new Set((ids || []).filter(Boolean)));
-    if (list.length === 0) return;
     setMoveMenuBoardId(null);
     setBatchMoveOpen(false);
     setCtxMenu(null);
-    await moveBoards(list, targetFolderId || null);
+    const currentTargets = resolveVisibleTargets(ids, filtered);
+    if (currentTargets.length === 0) {
+      setSelectedIds(new Set());
+      return;
+    }
+    const [latestBoards, latestFolders] = await Promise.all([
+      listBoards(),
+      listFolders(),
+    ]);
+    const latestVisible = filterVisibleBoards(
+      latestBoards,
+      latestFolders,
+      activeFolder,
+      query
+    );
+    const targets = resolveVisibleTargets(
+      currentTargets.map((b) => b.id),
+      latestVisible
+    );
+    if (targets.length === 0) {
+      setBoards(latestBoards);
+      setFolders(latestFolders);
+      setSelectedIds((prev) => pruneSelectionToVisible(prev, latestVisible));
+      return;
+    }
+    await moveBoards(
+      targets.map((b) => b.id),
+      targetFolderId || null
+    );
     setSelectedIds(new Set());
     scheduleAutoSync(2000);
     await refresh();
   };
 
   const handleDeleteBoards = async (ids) => {
-    const list = Array.from(new Set((ids || []).filter(Boolean)));
-    if (list.length === 0) return;
     setCtxMenu(null);
-    const msg =
-      list.length === 1
-        ? isZh
-          ? `确定删除画板「${(boards || []).find((b) => b.id === list[0])?.title || ""}」吗？此操作无法撤销。`
-          : `Delete "${(boards || []).find((b) => b.id === list[0])?.title || ""}"? This cannot be undone.`
-        : isZh
-          ? `确定删除选中的 ${list.length} 个画板吗？此操作无法撤销。`
-          : `Delete ${list.length} selected boards? This cannot be undone.`;
-    if (!confirm(msg)) return;
-    await deleteBoards(list);
+    const currentTargets = resolveVisibleTargets(ids, filtered);
+    if (currentTargets.length === 0) {
+      setSelectedIds(new Set());
+      return;
+    }
+    const [latestBoards, latestFolders] = await Promise.all([
+      listBoards(),
+      listFolders(),
+    ]);
+    const latestVisible = filterVisibleBoards(
+      latestBoards,
+      latestFolders,
+      activeFolder,
+      query
+    );
+    const targets = resolveVisibleTargets(
+      currentTargets.map((b) => b.id),
+      latestVisible
+    );
+    if (targets.length !== currentTargets.length) {
+      setBoards(latestBoards);
+      setFolders(latestFolders);
+      setSelectedIds((prev) => pruneSelectionToVisible(prev, latestVisible));
+    }
+    if (targets.length === 0) return;
+
+    const msg = formatDeleteBoardsConfirm(targets, isZh);
+    if (!msg || !confirm(msg)) return;
+    await deleteBoards(targets.map((b) => b.id));
     setSelectedIds(new Set());
     scheduleAutoSync(2000);
     await refresh();
@@ -792,8 +851,8 @@ export default function Home() {
 
   const handleBoardDragStart = (e, boardId) => {
     const dragging =
-      selectedIds.has(boardId) && selectedIds.size > 1
-        ? Array.from(selectedIds)
+      visibleSelectedIds.has(boardId) && visibleSelectedIds.size > 1
+        ? Array.from(visibleSelectedIds)
         : [boardId];
     setDragBoardIds(dragging);
     e.dataTransfer.effectAllowed = "move";
@@ -839,25 +898,31 @@ export default function Home() {
     await handleMoveBoards(ids, targetFolderId);
   };
 
-  const filtered = useMemo(() => {
-    const list = boards || [];
-    const q = query.trim().toLowerCase();
-    if (q) {
-      return list.filter((b) => b.title.toLowerCase().includes(q));
-    }
-    if (activeFolder === "all") return list;
-    if (activeFolder === "unfiled") {
-      return list.filter((b) => !b.folderId || !folderMap.has(b.folderId));
-    }
-    return list.filter((b) => b.folderId === activeFolder);
-  }, [boards, query, activeFolder, folderMap]);
-
   // Clear selection when switching folder or search query so hidden items aren't affected
   useEffect(() => {
     setSelectedIds(new Set());
+    lastSelectedIdRef.current = null;
     setBatchMoveOpen(false);
     setCtxMenu(null);
   }, [activeFolder, query]);
+
+  // Prune selection & board context menu whenever visible boards change (e.g. another tab or WebDAV sync moves/deletes a board)
+  useEffect(() => {
+    const visibleSet = new Set(filtered.map((b) => b.id));
+    if (lastSelectedIdRef.current && !visibleSet.has(lastSelectedIdRef.current)) {
+      lastSelectedIdRef.current = null;
+    }
+    setSelectedIds((prev) => {
+      const pruned = pruneSelectionToVisible(prev, filtered);
+      if (pruned.size === 0) {
+        setBatchMoveOpen(false);
+      }
+      return pruned;
+    });
+    setCtxMenu((prev) =>
+      prev && prev.kind === "board" && !visibleSet.has(prev.boardId) ? null : prev
+    );
+  }, [filtered]);
 
   // Close context menu & batch popover on outside click / Escape / scroll / resize
   useEffect(() => {
@@ -901,7 +966,7 @@ export default function Home() {
           setBatchMoveOpen(false);
           return;
         }
-        if (selectedIds.size > 0) {
+        if (visibleSelectedIds.size > 0) {
           setSelectedIds(new Set());
         }
         return;
@@ -915,9 +980,9 @@ export default function Home() {
         return;
       }
 
-      if ((e.key === "Delete" || e.key === "Backspace") && selectedIds.size > 0) {
+      if ((e.key === "Delete" || e.key === "Backspace") && visibleSelectedIds.size > 0) {
         e.preventDefault();
-        handleDeleteBoards(Array.from(selectedIds));
+        handleDeleteBoards(Array.from(visibleSelectedIds));
       }
     };
     window.addEventListener("keydown", onKey);
@@ -929,7 +994,7 @@ export default function Home() {
     creatingFolderParent,
     ctxMenu,
     batchMoveOpen,
-    selectedIds,
+    visibleSelectedIds,
     filtered,
   ]);
 
@@ -983,7 +1048,7 @@ export default function Home() {
   };
 
   const handleBoardContextMenu = (e, board) => {
-    if (!selectedIds.has(board.id)) {
+    if (!visibleSelectedIds.has(board.id)) {
       setSelectedIds(new Set([board.id]));
       lastSelectedIdRef.current = board.id;
     }
@@ -1026,7 +1091,7 @@ export default function Home() {
     const startX = e.clientX;
     const startY = e.clientY;
     const additive = e.shiftKey || e.ctrlKey || e.metaKey;
-    const baseSelection = additive ? new Set(selectedIds) : new Set();
+    const baseSelection = additive ? new Set(visibleSelectedIds) : new Set();
     let active = false;
 
     const onMove = (ev) => {
@@ -1068,7 +1133,7 @@ export default function Home() {
       if (active) {
         marqueeSuppressClickRef.current = performance.now() + 120;
         setMarquee(null);
-      } else if (!additive && selectedIds.size > 0) {
+      } else if (!additive && visibleSelectedIds.size > 0) {
         setSelectedIds(new Set());
       }
     };
@@ -1233,7 +1298,7 @@ export default function Home() {
 
   return (
     <div
-      className={`canvas-page ${dark ? "theme-dark" : ""} ${selectedIds.size > 0 ? "has-selection" : ""}`}
+      className={`canvas-page ${dark ? "theme-dark" : ""} ${visibleSelectedIds.size > 0 ? "has-selection" : ""}`}
       onPointerDown={handleCanvasPointerDown}
       onContextMenu={handleCanvasContextMenu}
     >
@@ -1794,7 +1859,7 @@ export default function Home() {
                           : null;
                       const showFolderPill =
                         boardFolder && (activeFolder === "all" || Boolean(query.trim()));
-                      const isSelected = selectedIds.has(board.id);
+                      const isSelected = visibleSelectedIds.has(board.id);
                       const isDragging = dragBoardIds.includes(board.id);
                       return (
                         <li
@@ -2079,24 +2144,24 @@ export default function Home() {
       )}
 
       {/* Floating batch action bar when boards are selected */}
-      {selectedIds.size > 0 && (
+      {visibleSelectedIds.size > 0 && (
         <div className="island batch-bar" role="region" aria-label={isZh ? "批量操作" : "Batch actions"}>
           <span className="batch-count">
-            {isZh ? `已选 ${selectedIds.size} 项` : `${selectedIds.size} selected`}
+            {isZh ? `已选 ${visibleSelectedIds.size} 项` : `${visibleSelectedIds.size} selected`}
           </span>
 
           <button
             type="button"
             className="batch-link-btn"
             onClick={() => {
-              if (selectedIds.size === filtered.length) {
+              if (visibleSelectedIds.size === filtered.length) {
                 setSelectedIds(new Set());
               } else {
                 setSelectedIds(new Set(filtered.map((b) => b.id)));
               }
             }}
           >
-            {selectedIds.size === filtered.length
+            {visibleSelectedIds.size === filtered.length
               ? isZh
                 ? "取消全选"
                 : "Clear all"
@@ -2119,12 +2184,14 @@ export default function Home() {
             {batchMoveOpen && (
               <div className="island move-popover batch-move-popover" role="menu">
                 <div className="move-popover-head">
-                  {isZh ? `移动 ${selectedIds.size} 个画板到…` : `Move ${selectedIds.size} boards to…`}
+                  {isZh
+                    ? `移动 ${visibleSelectedIds.size} 个画板到…`
+                    : `Move ${visibleSelectedIds.size} boards to…`}
                 </div>
                 <button
                   type="button"
                   className="move-option"
-                  onClick={() => handleMoveBoards(Array.from(selectedIds), null)}
+                  onClick={() => handleMoveBoards(Array.from(visibleSelectedIds), null)}
                 >
                   <span>{isZh ? "未归类（根目录）" : "Unfiled (Root)"}</span>
                 </button>
@@ -2134,7 +2201,7 @@ export default function Home() {
                     type="button"
                     className="move-option"
                     style={{ paddingLeft: `${10 + f.depth * 14}px` }}
-                    onClick={() => handleMoveBoards(Array.from(selectedIds), f.id)}
+                    onClick={() => handleMoveBoards(Array.from(visibleSelectedIds), f.id)}
                   >
                     <span className="move-option-label">
                       <FolderIcon size={12} />
@@ -2149,7 +2216,7 @@ export default function Home() {
           <button
             type="button"
             className="tool-btn danger-text compact-btn"
-            onClick={() => handleDeleteBoards(Array.from(selectedIds))}
+            onClick={() => handleDeleteBoards(Array.from(visibleSelectedIds))}
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
               <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" />
@@ -2175,7 +2242,7 @@ export default function Home() {
       {ctxMenu && (() => {
         const targetBoard =
           ctxMenu.kind === "board"
-            ? (boards || []).find((b) => b.id === ctxMenu.boardId) || null
+            ? filtered.find((b) => b.id === ctxMenu.boardId) || null
             : null;
         const targetFolder =
           ctxMenu.kind === "folder"
@@ -2183,8 +2250,8 @@ export default function Home() {
             : null;
         const batchBoardIds =
           ctxMenu.kind === "board"
-            ? selectedIds.size > 1 && selectedIds.has(ctxMenu.boardId)
-              ? Array.from(selectedIds)
+            ? visibleSelectedIds.size > 1 && visibleSelectedIds.has(ctxMenu.boardId)
+              ? Array.from(visibleSelectedIds)
               : targetBoard
                 ? [targetBoard.id]
                 : []
