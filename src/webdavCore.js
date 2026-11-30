@@ -361,10 +361,21 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
   //    - Title compares titleUpdatedAt independently (never uploads stale scene!)
   //    - Custom slug compares slugUpdatedAt independently
   //    - Folder assignment compares folderUpdatedAt via isolated folders.json
-  //    - Remote filename is resolved deterministically; GETs run before PUTs,
-  //      and stale old files are deleted only after all PUTs succeed and only
-  //      if no live board claims that filename (100% safe on renames & swaps).
+  //    - Crash-safe remote filename migration:
+  //      * Never delete or overwrite a file still referenced by the last committed
+  //        index.json for another board before committing a new index.json.
+  //      * Conflicting destinations / filename swaps stage to distinct paths first,
+  //        commit index.json, then promote to the final clean filenames, commit
+  //        index.json again, and only clean up unreferenced files after commit.
+  const committedOwners = new Map(); // lowerFileName -> boardId
+  for (const [bid, entry] of Object.entries(remoteIndex.boards || {})) {
+    if (!entry || entry.deletedAt) continue;
+    const fn = entry.fileName || `${bid}.excalidraw`;
+    committedOwners.set(fn.toLowerCase(), bid);
+  }
+
   const livePlans = [];
+  const pendingDeletesAfterCommit = new Set();
 
   for (const id of allIds) {
     const localBoard = localMap.get(id) || null;
@@ -401,19 +412,7 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
     if (localDeleted && (!remoteEntry || remoteDeleted || localDeletedAt >= remoteContentTs)) {
       if (remoteEntry && !remoteDeleted) {
         const remoteFileName = remoteEntry.fileName || `${id}.excalidraw`;
-        const delRes = await davFetch(
-          config,
-          boardFileUrl(remoteFileName),
-          { method: "DELETE" },
-          fetchFn
-        );
-        if (
-          delRes.status !== 200 &&
-          delRes.status !== 204 &&
-          delRes.status !== 404
-        ) {
-          throw new Error(await formatDavError(delRes, `Delete remote ${id}`));
-        }
+        pendingDeletesAfterCommit.add(remoteFileName);
         nextRemoteBoards[id] = { id, deletedAt: localDeletedAt };
         deletedRemote += 1;
         indexDirty = true;
@@ -646,43 +645,97 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
     }
   }
 
-  // 3e. Phase 2 I/O: perform all PUTs (uploads & filename migrations)
-  const staleRemoteFiles = new Set();
-  for (const plan of livePlans) {
-    if (plan.uploadPayload) {
-      const { scene, files } = plan.uploadPayload;
-      const excalidrawFile = {
-        type: "excalidraw",
-        version: 2,
-        source:
-          typeof window !== "undefined" ? window.location.origin : "excalidraw-multi",
-        elements: scene?.elements || [],
-        appState: storage.stripAppState(scene?.appState || {}),
-        files: files || {},
-      };
-      const putRes = await davFetch(
-        config,
-        boardFileUrl(plan.desiredFileName),
-        {
-          method: "PUT",
-          headers: {
-            "Content-Type": "application/vnd.excalidraw+json; charset=utf-8",
-          },
-          body: JSON.stringify(excalidrawFile),
-        },
-        fetchFn
-      );
-      if (!putRes.ok && putRes.status !== 201 && putRes.status !== 204) {
-        throw new Error(await formatDavError(putRes, `Upload board ${plan.id}`));
+  // 3e. Phase 2 I/O: upload to non-conflicting paths first (staging any
+  //     destination still referenced by another board in the committed index)
+  const reservedStagingLower = new Set([
+    ...committedOwners.keys(),
+    ...usedLowerNames,
+  ]);
+  const pickStagingFileName = (plan) => {
+    const base = sanitizeDavFileBase(plan.mergedTitle, plan.id);
+    const shortId = String(plan.id || "board").slice(0, 6);
+    const candidates = [
+      `${base}-${shortId}.excalidraw`,
+      `${base}-stage-${shortId}.excalidraw`,
+      `${base}-stage-${plan.id}.excalidraw`,
+    ];
+    for (const cand of candidates) {
+      const key = cand.toLowerCase();
+      if (!reservedStagingLower.has(key)) {
+        reservedStagingLower.add(key);
+        return cand;
       }
+    }
+    let seq = 2;
+    while (true) {
+      const cand = `${base}-stage-${plan.id}-${seq}.excalidraw`;
+      const key = cand.toLowerCase();
+      if (!reservedStagingLower.has(key)) {
+        reservedStagingLower.add(key);
+        return cand;
+      }
+      seq += 1;
+    }
+  };
+
+  const buildExcalidrawBody = (uploadPayload) => {
+    const { scene, files } = uploadPayload;
+    return JSON.stringify({
+      type: "excalidraw",
+      version: 2,
+      source:
+        typeof window !== "undefined" ? window.location.origin : "excalidraw-multi",
+      elements: scene?.elements || [],
+      appState: storage.stripAppState(scene?.appState || {}),
+      files: files || {},
+    });
+  };
+
+  const uploadBoardFile = async (fileName, body, boardId) => {
+    const putRes = await davFetch(
+      config,
+      boardFileUrl(fileName),
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/vnd.excalidraw+json; charset=utf-8",
+        },
+        body,
+      },
+      fetchFn
+    );
+    if (!putRes.ok && putRes.status !== 201 && putRes.status !== 204) {
+      throw new Error(await formatDavError(putRes, `Upload board ${boardId}`));
+    }
+  };
+
+  const stagedPlans = [];
+  for (const plan of livePlans) {
+    let committedFileName = plan.desiredFileName;
+
+    if (plan.uploadPayload) {
+      const existingOwner = committedOwners.get(plan.desiredFileName.toLowerCase());
+      const conflictsWithCommitted =
+        Boolean(existingOwner) && existingOwner !== plan.id;
+
+      plan.uploadBody = buildExcalidrawBody(plan.uploadPayload);
+
+      if (conflictsWithCommitted) {
+        committedFileName = pickStagingFileName(plan);
+        plan.stagedFileName = committedFileName;
+        stagedPlans.push(plan);
+      }
+
+      await uploadBoardFile(committedFileName, plan.uploadBody, plan.id);
+
       if (plan.contentAction === "push") {
         pushed += 1;
       }
       if (
         plan.hasLiveRemote &&
-        plan.currentRemoteFileName !== plan.desiredFileName
+        plan.currentRemoteFileName.toLowerCase() !== committedFileName.toLowerCase()
       ) {
-        staleRemoteFiles.add(plan.currentRemoteFileName);
+        pendingDeletesAfterCommit.add(plan.currentRemoteFileName);
       }
       indexDirty = true;
     }
@@ -718,7 +771,7 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
     // Persist index.json entry if content, title, slug, or filename changed
     const fileNameChanged =
       plan.uploadPayload &&
-      (plan.desiredFileName !== (plan.remoteEntry?.fileName || `${plan.id}.excalidraw`));
+      (committedFileName !== (plan.remoteEntry?.fileName || `${plan.id}.excalidraw`));
     if (
       plan.contentAction === "push" ||
       plan.titleToRemote ||
@@ -739,8 +792,8 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
       if (plan.mergedSlugTs > 0) {
         preservedRemote.slugUpdatedAt = plan.mergedSlugTs;
       }
-      if (plan.desiredFileName !== `${plan.id}.excalidraw`) {
-        preservedRemote.fileName = plan.desiredFileName;
+      if (committedFileName !== `${plan.id}.excalidraw`) {
+        preservedRemote.fileName = committedFileName;
       } else {
         delete preservedRemote.fileName;
       }
@@ -763,27 +816,6 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
         updatedAt: plan.mergedFolderTs,
       };
       foldersDirty = true;
-    }
-  }
-
-  // 3f. Phase 3 I/O: delete stale old remote filenames that are no longer claimed
-  if (staleRemoteFiles.size > 0) {
-    const activeFinalLower = new Set();
-    for (const entry of Object.values(nextRemoteBoards)) {
-      if (!entry || entry.deletedAt) continue;
-      const fn = entry.fileName || `${entry.id}.excalidraw`;
-      activeFinalLower.add(fn.toLowerCase());
-    }
-    for (const oldFile of staleRemoteFiles) {
-      if (activeFinalLower.has(oldFile.toLowerCase())) continue;
-      try {
-        await davFetch(
-          config,
-          boardFileUrl(oldFile),
-          { method: "DELETE" },
-          fetchFn
-        );
-      } catch {}
     }
   }
 
@@ -891,8 +923,7 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
     }
   }
 
-  // 5b. Write merged index.json if anything changed (preserving unknown fields!)
-  if (indexDirty) {
+  const commitIndexJson = async () => {
     const putIdx = await davFetch(
       config,
       indexUrl,
@@ -915,6 +946,55 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
     );
     if (!putIdx.ok && putIdx.status !== 201 && putIdx.status !== 204) {
       throw new Error(await formatDavError(putIdx, "Save index.json"));
+    }
+  };
+
+  // 5b. Commit 1: write merged index.json BEFORE deleting or overwriting any
+  //     file referenced by the previously committed index.json
+  if (indexDirty) {
+    await commitIndexJson();
+  }
+
+  // 5c. Promote staged files (from conflicting destinations / swaps) to their
+  //     clean target filenames now that Commit 1 no longer points at them,
+  //     then commit index.json again before deleting staging files.
+  if (stagedPlans.length > 0) {
+    for (const plan of stagedPlans) {
+      await uploadBoardFile(plan.desiredFileName, plan.uploadBody, plan.id);
+      const entry = nextRemoteBoards[plan.id];
+      if (entry && !entry.deletedAt) {
+        if (plan.desiredFileName !== `${plan.id}.excalidraw`) {
+          entry.fileName = plan.desiredFileName;
+        } else {
+          delete entry.fileName;
+        }
+      }
+      if (plan.stagedFileName) {
+        pendingDeletesAfterCommit.add(plan.stagedFileName);
+      }
+    }
+    await commitIndexJson();
+  }
+
+  // 5d. Post-commit cleanup: delete stale old / tombstoned / staged remote files
+  //     ONLY after the updated index.json has been confirmed on the server.
+  if (pendingDeletesAfterCommit.size > 0) {
+    const activeFinalLower = new Set();
+    for (const entry of Object.values(nextRemoteBoards)) {
+      if (!entry || entry.deletedAt) continue;
+      const fn = entry.fileName || `${entry.id}.excalidraw`;
+      activeFinalLower.add(fn.toLowerCase());
+    }
+    for (const oldFile of pendingDeletesAfterCommit) {
+      if (activeFinalLower.has(oldFile.toLowerCase())) continue;
+      try {
+        await davFetch(
+          config,
+          boardFileUrl(oldFile),
+          { method: "DELETE" },
+          fetchFn
+        );
+      } catch {}
     }
   }
 

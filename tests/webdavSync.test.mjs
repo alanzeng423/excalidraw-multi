@@ -336,3 +336,196 @@ test("WebDAV single board rename uploads new titled file and deletes stale old f
   const idx = JSON.parse(dav.files.get("/dav/excalidraw/index.json"));
   assert.equal(idx.boards.b1.fileName, "新标题.excalidraw");
 });
+
+test("Issue #5 regression: failed index PUT during rename keeps Old.excalidraw intact for fresh clients", async () => {
+  const dav = createMockDavServer({
+    "/dav/excalidraw/index.json": JSON.stringify({
+      version: 1,
+      boards: {
+        b1: {
+          id: "b1",
+          title: "Old",
+          fileName: "Old.excalidraw",
+          createdAt: 100,
+          updatedAt: 200,
+          contentUpdatedAt: 200,
+          titleUpdatedAt: 200,
+        },
+      },
+    }),
+    "/dav/excalidraw/boards/Old.excalidraw": JSON.stringify({
+      type: "excalidraw",
+      elements: [{ id: "e1", type: "text", text: "Important note" }],
+      appState: {},
+      files: {},
+    }),
+  });
+
+  const mem = createMemoryStorage({
+    boards: [
+      {
+        id: "b1",
+        title: "New",
+        createdAt: 100,
+        updatedAt: 200,
+        contentUpdatedAt: 200,
+        titleUpdatedAt: 300,
+      },
+    ],
+    scenes: {
+      b1: { elements: [{ id: "e1", type: "text", text: "Important note" }], appState: {} },
+    },
+  });
+
+  // Simulate HTTP 503 on PUT index.json
+  const failingFetch = async (url, options = {}) => {
+    const method = (options.method || "GET").toUpperCase();
+    const pathname = decodeURIComponent(new URL(url).pathname);
+    if (method === "PUT" && pathname === "/dav/excalidraw/index.json") {
+      return new Response("Service Unavailable", { status: 503 });
+    }
+    return dav.fetchFn(url, options);
+  };
+
+  await assert.rejects(
+    () => runWebDAVSync(BASE_CONFIG, { fetchFn: failingFetch, storage: mem.storage }),
+    /503/
+  );
+
+  // Old.excalidraw must STILL exist because index.json failed to commit!
+  assert.equal(dav.files.has("/dav/excalidraw/boards/Old.excalidraw"), true);
+
+  // A fresh client with empty local storage can still pull the board completely
+  const freshClient = createMemoryStorage();
+  const pullRes = await runWebDAVSync(
+    { ...BASE_CONFIG, useTitleFilename: false },
+    { fetchFn: dav.fetchFn, storage: freshClient.storage }
+  );
+  assert.equal(pullRes.pulled, 1);
+  assert.equal(freshClient.boardMap.get("b1")?.title, "Old");
+  assert.equal(
+    freshClient.sceneMap.get("b1")?.elements?.[0]?.text,
+    "Important note"
+  );
+});
+
+test("Issue #5 regression: filename swap stages writes so 503 on Commit 1 or Commit 2 never corrupts committed index", async () => {
+  const makeInitialServer = () =>
+    createMockDavServer({
+      "/dav/excalidraw/index.json": JSON.stringify({
+        version: 1,
+        boards: {
+          b1: {
+            id: "b1",
+            title: "Alpha",
+            fileName: "Alpha.excalidraw",
+            createdAt: 100,
+            updatedAt: 200,
+            contentUpdatedAt: 200,
+            titleUpdatedAt: 100,
+          },
+          b2: {
+            id: "b2",
+            title: "Beta",
+            fileName: "Beta.excalidraw",
+            createdAt: 110,
+            updatedAt: 200,
+            contentUpdatedAt: 200,
+            titleUpdatedAt: 110,
+          },
+        },
+      }),
+      "/dav/excalidraw/boards/Alpha.excalidraw": JSON.stringify({
+        type: "excalidraw",
+        elements: [{ id: "a1", type: "text", text: "ALPHA ART" }],
+        appState: {},
+        files: {},
+      }),
+      "/dav/excalidraw/boards/Beta.excalidraw": JSON.stringify({
+        type: "excalidraw",
+        elements: [{ id: "b2", type: "text", text: "BETA ART" }],
+        appState: {},
+        files: {},
+      }),
+    });
+
+  const makeSwapClient = () =>
+    createMemoryStorage({
+      boards: [
+        {
+          id: "b1",
+          title: "Beta",
+          createdAt: 100,
+          updatedAt: 200,
+          contentUpdatedAt: 200,
+          titleUpdatedAt: 500,
+        },
+        {
+          id: "b2",
+          title: "Alpha",
+          createdAt: 110,
+          updatedAt: 200,
+          contentUpdatedAt: 200,
+          titleUpdatedAt: 500,
+        },
+      ],
+      scenes: {
+        b1: { elements: [{ id: "a1", type: "text", text: "ALPHA ART" }], appState: {} },
+        b2: { elements: [{ id: "b2", type: "text", text: "BETA ART" }], appState: {} },
+      },
+    });
+
+  // Case A: Fail Commit 1 (first index.json PUT) with 503
+  const dav1 = makeInitialServer();
+  const mem1 = makeSwapClient();
+  const failCommit1 = async (url, options = {}) => {
+    const method = (options.method || "GET").toUpperCase();
+    const pathname = decodeURIComponent(new URL(url).pathname);
+    if (method === "PUT" && pathname === "/dav/excalidraw/index.json") {
+      return new Response("Unavailable", { status: 503 });
+    }
+    return dav1.fetchFn(url, options);
+  };
+  await assert.rejects(
+    () => runWebDAVSync(BASE_CONFIG, { fetchFn: failCommit1, storage: mem1.storage }),
+    /503/
+  );
+  // Fresh client sees uncorrupted pre-swap committed state!
+  const fresh1 = createMemoryStorage();
+  await runWebDAVSync(
+    { ...BASE_CONFIG, useTitleFilename: false },
+    { fetchFn: dav1.fetchFn, storage: fresh1.storage }
+  );
+  assert.equal(fresh1.sceneMap.get("b1")?.elements?.[0]?.text, "ALPHA ART");
+  assert.equal(fresh1.sceneMap.get("b2")?.elements?.[0]?.text, "BETA ART");
+
+  // Case B: Allow Commit 1, fail Commit 2 (second index.json PUT) with 503
+  const dav2 = makeInitialServer();
+  const mem2 = makeSwapClient();
+  let indexPutCount = 0;
+  const failCommit2 = async (url, options = {}) => {
+    const method = (options.method || "GET").toUpperCase();
+    const pathname = decodeURIComponent(new URL(url).pathname);
+    if (method === "PUT" && pathname === "/dav/excalidraw/index.json") {
+      indexPutCount += 1;
+      if (indexPutCount === 2) {
+        return new Response("Unavailable", { status: 503 });
+      }
+    }
+    return dav2.fetchFn(url, options);
+  };
+  await assert.rejects(
+    () => runWebDAVSync(BASE_CONFIG, { fetchFn: failCommit2, storage: mem2.storage }),
+    /503/
+  );
+  // Commit 1 pointed to staged files which are NOT deleted yet -> fresh client pulls both cleanly!
+  const fresh2 = createMemoryStorage();
+  await runWebDAVSync(
+    { ...BASE_CONFIG, useTitleFilename: false },
+    { fetchFn: dav2.fetchFn, storage: fresh2.storage }
+  );
+  assert.equal(fresh2.boardMap.get("b1")?.title, "Beta");
+  assert.equal(fresh2.boardMap.get("b2")?.title, "Alpha");
+  assert.equal(fresh2.sceneMap.get("b1")?.elements?.[0]?.text, "ALPHA ART");
+  assert.equal(fresh2.sceneMap.get("b2")?.elements?.[0]?.text, "BETA ART");
+});

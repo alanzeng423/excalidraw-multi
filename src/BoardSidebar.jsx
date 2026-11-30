@@ -8,6 +8,7 @@ import {
 } from "./storage";
 import { scheduleAutoSync } from "./webdav";
 import { ENGLISH_FONT_FAMILIES, getCjkFontById } from "./cjkFonts";
+import { jumpToOutlineItem } from "./outlineCore";
 
 function formatDefaultBoardTitle() {
   const d = new Date();
@@ -143,21 +144,10 @@ export default function BoardSidebar({
   };
 
   const handleJumpToOutline = (item) => {
-    if (!api) return;
-    const elements = api.getSceneElements();
-    const target = elements.find((el) => el.id === item.elementId && !el.isDeleted);
-    if (!target) return;
-    setActiveOutlineId(item.id);
-    api.updateScene({
-      appState: {
-        selectedElementIds: { [target.id]: true },
-      },
-    });
-    api.scrollToContent(target, {
-      fitToViewport: false,
-      animate: true,
-      duration: 280,
-    });
+    const jumped = jumpToOutlineItem(api, item);
+    if (jumped) {
+      setActiveOutlineId(item.id);
+    }
   };
 
   const renderFolderTree = (parentId = null, depth = 0) => {

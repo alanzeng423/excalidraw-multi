@@ -11,7 +11,6 @@ import {
   createBoard,
   createBoardWithData,
   createFolder,
-  deleteBoard,
   deleteBoards,
   deleteFolder,
   listBoards,
@@ -33,8 +32,8 @@ import {
   testWebDAVConnection,
 } from "./webdav";
 import {
+  executeScopedBoardDelete,
   filterVisibleBoards,
-  formatDeleteBoardsConfirm,
   pruneSelectionToVisible,
   resolveVisibleTargets,
 } from "./selectionCore";
@@ -715,14 +714,7 @@ export default function Home() {
   };
 
   const handleDelete = async (board) => {
-    const msg = isZh
-      ? `确定删除画板「${board.title}」吗？此操作无法撤销。`
-      : `Delete "${board.title}"? This cannot be undone.`;
-    if (confirm(msg)) {
-      await deleteBoard(board.id);
-      scheduleAutoSync(2000);
-      refresh();
-    }
+    await handleDeleteBoards([board.id]);
   };
 
   const startCreateFolder = (parentId = null) => {
@@ -831,33 +823,34 @@ export default function Home() {
       setSelectedIds(new Set());
       return;
     }
-    const [latestBoards, latestFolders] = await Promise.all([
-      listBoards(),
-      listFolders(),
-    ]);
-    const latestVisible = filterVisibleBoards(
-      latestBoards,
-      latestFolders,
-      activeFolder,
-      query
-    );
-    const targets = resolveVisibleTargets(
-      currentTargets.map((b) => b.id),
-      latestVisible
-    );
-    if (targets.length !== currentTargets.length) {
-      setBoards(latestBoards);
-      setFolders(latestFolders);
-      setSelectedIds((prev) => pruneSelectionToVisible(prev, latestVisible));
-    }
-    if (targets.length === 0) return;
 
-    const msg = formatDeleteBoardsConfirm(targets, isZh);
-    if (!msg || !confirm(msg)) return;
-    await deleteBoards(targets.map((b) => b.id));
-    setSelectedIds(new Set());
-    scheduleAutoSync(2000);
-    await refresh();
+    const result = await executeScopedBoardDelete({
+      candidateIds: currentTargets.map((b) => b.id),
+      scope: { activeFolder, query },
+      isZh,
+      confirmFn: (msg) => confirm(msg),
+      loadSnapshot: async () => {
+        const [latestBoards, latestFolders] = await Promise.all([
+          listBoards(),
+          listFolders(),
+        ]);
+        return { boards: latestBoards, folders: latestFolders };
+      },
+      deleteInScope: (targetIds, scope) => deleteBoards(targetIds, scope),
+      onSnapshot: ({ boards: latestBoards, folders: latestFolders, visible }) => {
+        setBoards(latestBoards);
+        setFolders(latestFolders);
+        setSelectedIds((prev) => pruneSelectionToVisible(prev, visible));
+      },
+    });
+
+    if (result.deletedIds.length > 0) {
+      setSelectedIds(new Set());
+      scheduleAutoSync(2000);
+      await refresh();
+    } else if (result.staleAborted) {
+      await refresh();
+    }
   };
 
   const handleExportBoard = async (board) => {

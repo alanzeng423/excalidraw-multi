@@ -4,19 +4,28 @@
  * and excluded from destructive/batch operations.
  */
 
+export function isBoardVisibleInScope(board, folders, scope) {
+  if (!board) return false;
+  const activeFolder = scope?.activeFolder ?? "all";
+  const q = String(scope?.query || "").trim().toLowerCase();
+  if (q) {
+    return (board.title || "").toLowerCase().includes(q);
+  }
+  if (activeFolder === "all") return true;
+
+  const folderIds = new Set(
+    (Array.isArray(folders) ? folders : []).map((f) => f.id)
+  );
+  if (activeFolder === "unfiled") {
+    return !board.folderId || !folderIds.has(board.folderId);
+  }
+  return board.folderId === activeFolder;
+}
+
 export function filterVisibleBoards(boards, folders, activeFolder, query = "") {
   const list = Array.isArray(boards) ? boards : [];
-  const q = String(query || "").trim().toLowerCase();
-  if (q) {
-    return list.filter((b) => (b.title || "").toLowerCase().includes(q));
-  }
-  if (activeFolder === "all") return list;
-
-  const folderIds = new Set((Array.isArray(folders) ? folders : []).map((f) => f.id));
-  if (activeFolder === "unfiled") {
-    return list.filter((b) => !b.folderId || !folderIds.has(b.folderId));
-  }
-  return list.filter((b) => b.folderId === activeFolder);
+  const scope = { activeFolder, query };
+  return list.filter((b) => isBoardVisibleInScope(b, folders, scope));
 }
 
 /**
@@ -89,4 +98,65 @@ export function formatDeleteBoardsConfirm(targetBoards, isZh) {
     ? `确定删除选中的 ${list.length} 个画板吗？此操作无法撤销。`
     : `Delete ${list.length} selected boards? This cannot be undone.`;
   return `${header}\n\n${shown.join("\n")}`;
+}
+
+/**
+ * Coordinates scoped board deletion across confirmation and atomic storage delete.
+ * If another tab or sync moves/renames a target while the confirmation dialog is open,
+ * the atomic `deleteInScope` transaction refuses to delete stale targets (`stale: true`),
+ * and this loop refreshes and re-confirms with the updated visible target list
+ * (or cancels cleanly if none remain).
+ */
+export async function executeScopedBoardDelete({
+  candidateIds,
+  scope,
+  isZh = true,
+  confirmFn,
+  loadSnapshot,
+  deleteInScope,
+  onSnapshot,
+  maxAttempts = 3,
+}) {
+  let pendingIds = Array.from(new Set((candidateIds || []).filter(Boolean)));
+  if (pendingIds.length === 0) {
+    return { deletedIds: [], cancelled: false, staleAborted: false };
+  }
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const { boards, folders } = await loadSnapshot();
+    const visible = filterVisibleBoards(
+      boards,
+      folders,
+      scope?.activeFolder ?? "all",
+      scope?.query ?? ""
+    );
+    const targets = resolveVisibleTargets(pendingIds, visible);
+    onSnapshot?.({ boards, folders, visible, targets });
+
+    if (targets.length === 0) {
+      return { deletedIds: [], cancelled: false, staleAborted: attempt > 0 };
+    }
+
+    const msg = formatDeleteBoardsConfirm(targets, isZh);
+    if (!msg || !confirmFn(msg)) {
+      return { deletedIds: [], cancelled: true, staleAborted: false };
+    }
+
+    const targetIds = targets.map((b) => b.id);
+    const res = await deleteInScope(targetIds, {
+      activeFolder: scope?.activeFolder ?? "all",
+      query: scope?.query ?? "",
+      requireAllMatch: true,
+    });
+
+    if (res?.stale) {
+      pendingIds = targetIds;
+      continue;
+    }
+
+    const deletedIds = Array.isArray(res?.deletedIds) ? res.deletedIds : [];
+    return { deletedIds, cancelled: false, staleAborted: false };
+  }
+
+  return { deletedIds: [], cancelled: false, staleAborted: true };
 }

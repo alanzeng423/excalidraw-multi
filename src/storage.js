@@ -1,5 +1,6 @@
 import { createStore, delMany, get, getMany, keys, set } from "idb-keyval";
 import { findBoardByRef, isSlugTaken, normalizeBoardSlug } from "./slugCore";
+import { isBoardVisibleInScope } from "./selectionCore";
 
 const store = createStore("excalidraw-multi", "kv");
 
@@ -247,28 +248,96 @@ export function moveBoards(ids, folderId = null) {
   );
 }
 
-export async function deleteBoards(ids) {
+export async function deleteBoards(ids, scope = null) {
   const uniqueIds = Array.from(new Set((ids || []).filter(Boolean)));
-  if (uniqueIds.length === 0) return 0;
+  const hasScope = Boolean(scope && typeof scope === "object");
+  if (uniqueIds.length === 0) {
+    return hasScope ? { deletedIds: [], skippedIds: [], stale: false } : 0;
+  }
   const deletedAt = Date.now();
-  await store(
+  const result = await store(
     "readwrite",
     (objectStore) =>
       new Promise((resolve, reject) => {
-        for (const id of uniqueIds) {
-          objectStore.delete(metaKey(id));
-          objectStore.delete(sceneKey(id));
-          objectStore.delete(filesKey(id));
-          objectStore.put({ id, deletedAt }, tombstoneKey(id));
+        let txResult = { deletedIds: [], skippedIds: [], stale: false };
+
+        const commitDeletes = (targetIds, skippedIds = [], stale = false) => {
+          txResult = { deletedIds: targetIds, skippedIds, stale };
+          if (stale) return;
+          for (const id of targetIds) {
+            objectStore.delete(metaKey(id));
+            objectStore.delete(sceneKey(id));
+            objectStore.delete(filesKey(id));
+            objectStore.put({ id, deletedAt }, tombstoneKey(id));
+          }
+        };
+
+        if (!hasScope) {
+          commitDeletes(uniqueIds, [], false);
+        } else {
+          const needFolders =
+            !String(scope.query || "").trim() && scope.activeFolder === "unfiled";
+
+          const verifyAndDelete = (folders) => {
+            const metas = new Map();
+            let pending = uniqueIds.length;
+            for (const id of uniqueIds) {
+              const req = objectStore.get(metaKey(id));
+              req.onsuccess = () => {
+                metas.set(id, req.result || null);
+                pending -= 1;
+                if (pending === 0) {
+                  const matchedIds = [];
+                  const skippedIds = [];
+                  for (const cid of uniqueIds) {
+                    const meta = metas.get(cid);
+                    if (meta && isBoardVisibleInScope(meta, folders, scope)) {
+                      matchedIds.push(cid);
+                    } else {
+                      skippedIds.push(cid);
+                    }
+                  }
+                  if (scope.requireAllMatch && skippedIds.length > 0) {
+                    commitDeletes([], skippedIds, true);
+                  } else {
+                    commitDeletes(matchedIds, skippedIds, false);
+                  }
+                }
+              };
+              req.onerror = () => reject(req.error);
+            }
+          };
+
+          if (needFolders && typeof IDBKeyRange !== "undefined") {
+            const folders = [];
+            const cursorReq = objectStore.openCursor(
+              IDBKeyRange.bound("folder:", "folder:\uffff")
+            );
+            cursorReq.onsuccess = () => {
+              const cursor = cursorReq.result;
+              if (cursor) {
+                if (cursor.value) folders.push(cursor.value);
+                cursor.continue();
+              } else {
+                verifyAndDelete(folders);
+              }
+            };
+            cursorReq.onerror = () => reject(cursorReq.error);
+          } else {
+            verifyAndDelete([]);
+          }
         }
-        objectStore.transaction.oncomplete = () => resolve();
+
+        objectStore.transaction.oncomplete = () => resolve(txResult);
         objectStore.transaction.onerror = () =>
           reject(objectStore.transaction.error);
       })
   );
-  for (const id of uniqueIds) notify("deleted", id);
-  notify("list");
-  return uniqueIds.length;
+  if (result.deletedIds.length > 0) {
+    for (const id of result.deletedIds) notify("deleted", id);
+    notify("list");
+  }
+  return hasScope ? result : result.deletedIds.length;
 }
 
 export const getBoardMeta = (id) => get(metaKey(id), store);

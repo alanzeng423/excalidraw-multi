@@ -5,6 +5,8 @@ import {
   stripInlineMarkdown,
   enforcePinnedPositions,
   createDefaultNoteAnchorSpec,
+  resolveOutlineScrollTarget,
+  jumpToOutlineItem,
 } from "../src/outlineCore.js";
 
 test("stripInlineMarkdown cleans colors, highlights, bold, italic, and code markers", () => {
@@ -120,4 +122,80 @@ test("enforcePinnedPositions snaps dragged pinned note box back without touching
   const res2 = enforcePinnedPositions(unpinned);
   assert.equal(res2.changed, false);
   assert.equal(res2.elements[0].x, 240);
+});
+
+test("Issue #4 regression: clicking different headings in one long text box scrolls to each heading's own y position", () => {
+  const filler = Array.from({ length: 100 }, (_, i) => `Body line ${i + 1}`);
+  const longNote = {
+    id: "note1",
+    type: "text",
+    x: 60,
+    y: 25,
+    width: 480,
+    height: 2600,
+    fontSize: 20,
+    lineHeight: 1.25,
+    angle: 0,
+    originalText: ["# Section One", ...filler, "## Section Two"].join("\n"),
+  };
+  const frameEl = {
+    id: "frame1",
+    type: "frame",
+    name: "Architecture",
+    x: 700,
+    y: 100,
+    width: 600,
+    height: 400,
+  };
+  const tableEl = {
+    id: "tbl1",
+    type: "embeddable",
+    x: 700,
+    y: 600,
+    width: 420,
+    height: 180,
+    link: "table://card",
+    customData: {
+      type: "table",
+      table: { colWidths: [120], rows: [[{ text: "Col A" }]] },
+    },
+  };
+
+  const elements = [longNote, frameEl, tableEl];
+  const outline = extractBoardOutline(elements, { isZh: false });
+  const h1 = outline.find((o) => o.text === "Section One");
+  const h2 = outline.find((o) => o.text === "Section Two");
+  const frameItem = outline.find((o) => o.kind === "frame");
+  const tableItem = outline.find((o) => o.kind === "table");
+
+  assert.equal(h1.y, 25);
+  assert.equal(h2.y, 25 + 101 * 25); // 2550
+
+  const scrollCalls = [];
+  const updateCalls = [];
+  const mockApi = {
+    getSceneElements: () => elements,
+    updateScene: (patch) => updateCalls.push(patch),
+    scrollToContent: (target, opts) => scrollCalls.push({ target, opts }),
+  };
+
+  jumpToOutlineItem(mockApi, h1);
+  jumpToOutlineItem(mockApi, h2);
+  jumpToOutlineItem(mockApi, frameItem);
+  jumpToOutlineItem(mockApi, tableItem);
+
+  assert.equal(scrollCalls.length, 4);
+  // Headings scroll to their distinct single-line positions, not the whole text box
+  assert.equal(scrollCalls[0].target.y, 25);
+  assert.equal(scrollCalls[0].target.height, 25);
+  assert.equal(scrollCalls[1].target.y, 2550);
+  assert.equal(scrollCalls[1].target.height, 25);
+  assert.notEqual(scrollCalls[0].target.y, scrollCalls[1].target.y);
+  // Both still select the parent text element
+  assert.deepEqual(updateCalls[0].appState.selectedElementIds, { note1: true });
+  assert.deepEqual(updateCalls[1].appState.selectedElementIds, { note1: true });
+  // Frame & Table retain whole-element navigation
+  assert.equal(scrollCalls[2].target, frameEl);
+  assert.equal(scrollCalls[3].target, tableEl);
+  assert.equal(resolveOutlineScrollTarget(frameItem, frameEl), frameEl);
 });

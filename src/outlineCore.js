@@ -148,6 +148,7 @@ export function extractBoardOutline(elements, { isZh = true } = {}) {
           meta: `H${level}`,
           x: el.x || 0,
           y: (el.y || 0) + i * lineStep,
+          lineHeight: lineStep,
           frameId: el.frameId || null,
           lineIndex: i,
         });
@@ -190,6 +191,81 @@ export function extractBoardOutline(elements, { isZh = true } = {}) {
   }
 
   return flat;
+}
+
+/**
+ * Builds the scroll target passed to Excalidraw's `api.scrollToContent`.
+ * - For frames and tables: returns the whole element directly.
+ * - For Markdown headings inside a text element: returns a single-line target
+ *   anchored at the heading's own (x, y) position so clicking different headings
+ *   in a long note scrolls directly to each section.
+ */
+export function resolveOutlineScrollTarget(item, targetElement) {
+  if (!item || !targetElement) return null;
+  if (
+    item.kind === "frame" ||
+    item.kind === "table" ||
+    !Number.isFinite(item.lineIndex)
+  ) {
+    return targetElement;
+  }
+
+  const lineH = Math.max(
+    1,
+    Number(item.lineHeight) ||
+      (targetElement.fontSize || 20) * (targetElement.lineHeight || 1.25)
+  );
+  const w = Math.max(1, targetElement.width || 320);
+  const baseX = Number.isFinite(item.x) ? item.x : targetElement.x || 0;
+  const baseY = Number.isFinite(item.y) ? item.y : targetElement.y || 0;
+  const angle = targetElement.angle || 0;
+
+  if (Math.abs(angle) > 0.001) {
+    const cx = (targetElement.x || 0) + w / 2;
+    const cy = (targetElement.y || 0) + (targetElement.height || lineH) / 2;
+    const lx = baseX + w / 2 - cx;
+    const ly = baseY + lineH / 2 - cy;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const rx = cx + lx * cos - ly * sin;
+    const ry = cy + lx * sin + ly * cos;
+    return {
+      ...targetElement,
+      x: rx - w / 2,
+      y: ry - lineH / 2,
+      width: w,
+      height: lineH,
+      angle: 0,
+    };
+  }
+
+  return {
+    ...targetElement,
+    x: baseX,
+    y: baseY,
+    width: w,
+    height: lineH,
+  };
+}
+
+export function jumpToOutlineItem(api, item) {
+  if (!api || !item) return null;
+  const elements = api.getSceneElements();
+  const target = elements.find((el) => el.id === item.elementId && !el.isDeleted);
+  if (!target) return null;
+  const scrollTarget = resolveOutlineScrollTarget(item, target);
+  if (!scrollTarget) return null;
+  api.updateScene({
+    appState: {
+      selectedElementIds: { [target.id]: true },
+    },
+  });
+  api.scrollToContent(scrollTarget, {
+    fitToViewport: false,
+    animate: true,
+    duration: 280,
+  });
+  return scrollTarget;
 }
 
 export function createDefaultNoteAnchorSpec({
