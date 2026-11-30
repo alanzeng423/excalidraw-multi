@@ -1717,7 +1717,7 @@ export default function TextStylePanel({
           <fieldset className="md-style-panel md-table-panel">
             <div className="md-section-head">
               <span className="md-section-title">
-                {isZh ? "表格" : "Table"}
+                {isZh ? "交互表格" : "Interactive table"}
                 <small className="md-tbl-dim">
                   {activeTable.rows.length}×{activeTable.colWidths.length}
                 </small>

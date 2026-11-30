@@ -946,7 +946,9 @@ export default function TableCard({
                             isEditing ? "is-editing" : ""
                           } ${isSelected ? "is-selected" : ""} ${
                             isSelected && isMultiSelect ? "is-range" : ""
-                          } ${cell.bold ? "is-bold" : ""}`}
+                          } ${cell.bold ? "is-bold" : ""} ${
+                            cellBg ? "has-custom-bg" : ""
+                          }`}
                           style={{
                             textAlign: align,
                             backgroundColor: cellBg || undefined,

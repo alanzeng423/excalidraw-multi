@@ -911,7 +911,11 @@ function BoardCanvas({ id }) {
                 <button
                   type="button"
                   className="topbar-btn"
-                  title={isZh ? "插入表格 (Alt+T)" : "Insert table (Alt+T)"}
+                  title={
+                    isZh
+                      ? "插入交互表格（斜线表头 · 支持合并单元格、拖列宽与单元格底色，Alt+T）"
+                      : "Insert interactive table (hatched header · merge cells, resize cols, Alt+T)"
+                  }
                   onClick={handleInsertTableCard}
                 >
                   <svg
@@ -925,8 +929,9 @@ function BoardCanvas({ id }) {
                     strokeLinejoin="round"
                     aria-hidden="true"
                   >
-                    <rect x="3" y="4" width="18" height="16" rx="2" />
-                    <path d="M3 10h18M9 4v16M15 4v16" />
+                    <rect x="3" y="4" width="18" height="16" rx="1" />
+                    <path d="M3 10h18M9 10v10M15 10v10" />
+                    <path d="M6.5 10L10.5 4M11.5 10L15.5 4M16.5 10L20.5 4" strokeWidth="1.4" opacity="0.72" />
                   </svg>
                   <span>{isZh ? "表格" : "Table"}</span>
                 </button>

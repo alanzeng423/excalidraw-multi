@@ -3289,7 +3289,7 @@ body.is-marquee-selecting * {
   height: 100%;
   display: flex;
   flex-direction: column;
-  border-radius: calc(var(--embeddable-radius, 8px) - 1px);
+  border-radius: 0;
   background: transparent;
   color: #1e1e1e;
   overflow: hidden;
@@ -3337,12 +3337,29 @@ body.is-marquee-selecting * {
 }
 
 .native-canvas-table tr.is-header th {
-  background: rgba(105, 101, 219, 0.08);
   font-weight: 600;
 }
 
-.native-table-card.is-dark .native-canvas-table tr.is-header th {
-  background: rgba(168, 165, 255, 0.12);
+.native-canvas-table tr.is-header th:not(.has-custom-bg):not(.is-range) {
+  background-color: rgba(105, 101, 219, 0.04);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(105, 101, 219, 0.13) 0px,
+    rgba(105, 101, 219, 0.13) 1.5px,
+    transparent 1.5px,
+    transparent 7px
+  );
+}
+
+.native-table-card.is-dark .native-canvas-table tr.is-header th:not(.has-custom-bg):not(.is-range) {
+  background-color: rgba(168, 165, 255, 0.055);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(168, 165, 255, 0.2) 0px,
+    rgba(168, 165, 255, 0.2) 1.5px,
+    transparent 1.5px,
+    transparent 7px
+  );
 }
 
 .native-canvas-table.is-striped tbody tr:not(.is-header):nth-child(even) td {
