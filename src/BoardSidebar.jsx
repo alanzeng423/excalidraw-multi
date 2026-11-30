@@ -172,7 +172,7 @@ export default function BoardSidebar({
         <div key={folder.id} className="bsb-tree-branch">
           <div
             className="bsb-folder-row"
-            style={{ paddingLeft: `${8 + depth * 12}px` }}
+            style={{ paddingLeft: `${8 + depth * 14}px` }}
             onClick={() =>
               setCollapsed((prev) => ({ ...prev, [folder.id]: !prev[folder.id] }))
             }
@@ -220,14 +220,17 @@ export default function BoardSidebar({
           </div>
 
           {!isCollapsed && (
-            <div className="bsb-tree-children">
+            <div
+              className="bsb-tree-children"
+              style={{ "--tree-guide-x": `${15 + depth * 14}px` }}
+            >
               {renderFolderTree(folder.id, depth + 1)}
               {fBoards.map((b) => (
                 <button
                   key={b.id}
                   type="button"
                   className={`bsb-board-row ${b.id === boardId ? "active" : ""}`}
-                  style={{ paddingLeft: `${24 + depth * 12}px` }}
+                  style={{ paddingLeft: `${41 + depth * 14}px` }}
                   title={b.title}
                   onClick={() => {
                     if (b.id !== boardId) onSwitchBoard(b);

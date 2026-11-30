@@ -2005,6 +2005,25 @@ body.is-marquee-selecting * {
   transition: background-color 0.1s ease;
 }
 
+.bsb-tree-children {
+  position: relative;
+}
+
+.bsb-tree-children::before {
+  content: "";
+  position: absolute;
+  left: var(--tree-guide-x, 15px);
+  top: 2px;
+  bottom: 4px;
+  width: 1px;
+  background: rgba(140, 140, 158, 0.24);
+  pointer-events: none;
+}
+
+.board-sidebar.is-dark .bsb-tree-children::before {
+  background: rgba(168, 165, 255, 0.18);
+}
+
 .bsb-folder-row:hover {
   background: #f2f1ff;
 }
