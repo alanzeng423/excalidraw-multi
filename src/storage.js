@@ -147,8 +147,16 @@ export async function deleteFolder(id) {
         }
         for (const b of boards) {
           if (b.folderId === id) {
+            const contentUpdatedAt = b.contentUpdatedAt ?? b.updatedAt ?? b.createdAt ?? now;
+            const titleUpdatedAt = b.titleUpdatedAt ?? b.updatedAt ?? b.createdAt ?? now;
             objectStore.put(
-              { ...b, folderId: fallbackParentId, updatedAt: now },
+              {
+                ...b,
+                folderId: fallbackParentId,
+                contentUpdatedAt,
+                titleUpdatedAt,
+                folderUpdatedAt: now,
+              },
               metaKey(b.id)
             );
           }
@@ -202,8 +210,19 @@ export function moveBoard(id, folderId = null) {
         req.onsuccess = () => {
           if (!req.result) return resolve(false);
           if ((req.result.folderId || null) === nextFolderId) return resolve(true);
+          const now = Date.now();
+          const contentUpdatedAt =
+            req.result.contentUpdatedAt ?? req.result.updatedAt ?? req.result.createdAt ?? now;
+          const titleUpdatedAt =
+            req.result.titleUpdatedAt ?? req.result.updatedAt ?? req.result.createdAt ?? now;
           objectStore.put(
-            { ...req.result, folderId: nextFolderId, updatedAt: Date.now() },
+            {
+              ...req.result,
+              folderId: nextFolderId,
+              contentUpdatedAt,
+              titleUpdatedAt,
+              folderUpdatedAt: now,
+            },
             metaKey(id)
           );
           resolve(true);
@@ -221,9 +240,11 @@ export async function createBoard(title = "Untitled", id = newId(), folderId = n
   const meta = {
     id,
     title,
-    ...(folderId ? { folderId } : {}),
+    ...(folderId ? { folderId, folderUpdatedAt: now } : {}),
     createdAt: now,
     updatedAt: now,
+    contentUpdatedAt: now,
+    titleUpdatedAt: now,
   };
   await store(
     "readwrite",
@@ -251,9 +272,11 @@ export async function createBoardWithData(
   const meta = {
     id,
     title: title || "Untitled",
-    ...(folderId ? { folderId } : {}),
+    ...(folderId ? { folderId, folderUpdatedAt: now } : {}),
     createdAt: now,
     updatedAt: now,
+    contentUpdatedAt: now,
+    titleUpdatedAt: now,
   };
   await store(
     "readwrite",
@@ -283,7 +306,14 @@ export function ensureBoard(id, title = "Untitled") {
         req.onsuccess = () => {
           if (req.result) return resolve(req.result);
           const now = Date.now();
-          const meta = { id, title, createdAt: now, updatedAt: now };
+          const meta = {
+            id,
+            title,
+            createdAt: now,
+            updatedAt: now,
+            contentUpdatedAt: now,
+            titleUpdatedAt: now,
+          };
           objectStore.put(meta, metaKey(id));
           objectStore.delete(tombstoneKey(id));
           resolve(meta);
@@ -302,8 +332,16 @@ export function renameBoard(id, title) {
         const req = objectStore.get(metaKey(id));
         req.onsuccess = () => {
           if (!req.result) return resolve(false);
+          const now = Date.now();
+          const contentUpdatedAt =
+            req.result.contentUpdatedAt ?? req.result.updatedAt ?? req.result.createdAt ?? now;
           objectStore.put(
-            { ...req.result, title, updatedAt: Date.now() },
+            {
+              ...req.result,
+              title,
+              contentUpdatedAt,
+              titleUpdatedAt: now,
+            },
             metaKey(id)
           );
           resolve(true);
@@ -330,6 +368,21 @@ export async function deleteBoard(id) {
       })
   );
   notify("deleted", id);
+}
+
+export async function upsertBoardMetaFromRemote(meta) {
+  await store(
+    "readwrite",
+    (objectStore) =>
+      new Promise((resolve, reject) => {
+        objectStore.put(meta, metaKey(meta.id));
+        objectStore.delete(tombstoneKey(meta.id));
+        objectStore.transaction.oncomplete = () => resolve();
+        objectStore.transaction.onerror = () =>
+          reject(objectStore.transaction.error);
+      })
+  );
+  notify("list", meta.id);
 }
 
 export async function upsertBoardFromRemote(meta, scene, files) {
@@ -386,8 +439,16 @@ export function saveBoard(id, scene, files, touch = true) {
         req.onsuccess = () => {
           if (!req.result) return resolve(false);
           if (touch) {
+            const now = Date.now();
+            const titleUpdatedAt =
+              req.result.titleUpdatedAt ?? req.result.updatedAt ?? req.result.createdAt ?? now;
             objectStore.put(
-              { ...req.result, updatedAt: Date.now() },
+              {
+                ...req.result,
+                updatedAt: now,
+                contentUpdatedAt: now,
+                titleUpdatedAt,
+              },
               metaKey(id)
             );
           }
