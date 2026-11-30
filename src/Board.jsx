@@ -833,81 +833,146 @@ function BoardCanvas({ id }) {
         renderEmbeddable={renderEmbeddable}
         UIOptions={{ canvasActions: { toggleTheme: true } }}
         renderTopRightUI={() => (
-          <div className="topbar">
+          <div className="board-topbar-island">
             <button
-              className="btn small"
+              type="button"
+              className="topbar-btn icon-only"
               title={isZh ? "返回画板列表" : "Back to boards"}
+              aria-label={isZh ? "返回画板列表" : "Back to boards"}
               onClick={() => {
                 flushSave();
                 navigate("/");
               }}
             >
-              {isZh ? "← 列表" : "← Boards"}
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M19 12H5" />
+                <path d="m12 19-7-7 7-7" />
+              </svg>
             </button>
+
+            <input
+              className="topbar-title-input"
+              value={title}
+              aria-label={isZh ? "画板名称" : "Board title"}
+              onChange={(e) => setTitle(e.target.value)}
+              onBlur={handleTitleBlur}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
+              disabled={readOnly}
+            />
+            {status && (
+              <span className="topbar-status" data-testid="save-status">
+                {status}
+              </span>
+            )}
+
             {!readOnly && (
               <>
+                <span className="topbar-divider" aria-hidden="true" />
                 <button
-                  className={`btn small md-toggle-btn ${nativeMd ? "active" : ""}`}
+                  type="button"
+                  className={`topbar-btn ${nativeMd ? "is-active" : ""}`}
                   title={
                     isZh
-                      ? `原生文字 Markdown 排版：${nativeMd ? "已开启" : "已关闭"}（点击切换，支持自由文字与图形内文字）`
-                      : `Native text Markdown: ${nativeMd ? "ON" : "OFF"} (click to toggle)`
+                      ? `原生文字 Markdown 排版：${nativeMd ? "已开启" : "已关闭"}（支持标题、高亮、表格与代码块）`
+                      : `Native text Markdown: ${nativeMd ? "ON" : "OFF"}`
                   }
                   aria-pressed={nativeMd}
                   onClick={handleToggleNativeMd}
                 >
-                  <span className="md-dot" aria-hidden="true" />
-                  MD
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M4 17V7l4 4 4-4v10" />
+                    <path d="M18 7v10" />
+                    <path d="m15 14 3 3 3-3" />
+                  </svg>
+                  <span>MD</span>
                 </button>
                 <button
-                  className="btn small md-insert-btn"
-                  title={isZh ? "插入 Markdown 卡片 (Alt+M)" : "Insert Markdown card (Alt+M)"}
-                  onClick={handleInsertMarkdownCard}
-                >
-                  +MD
-                </button>
-                <button
-                  className="btn small tbl-insert-btn"
-                  title={isZh ? "插入交互表格 (Alt+T)" : "Insert interactive table (Alt+T)"}
+                  type="button"
+                  className="topbar-btn"
+                  title={isZh ? "插入表格 (Alt+T)" : "Insert table (Alt+T)"}
                   onClick={handleInsertTableCard}
                 >
-                  {isZh ? "+表格" : "+Table"}
-                </button>
-                <button
-                  className={`btn small agent-open-btn ${
-                    agentConfig.enabled && agentStatus === "connected" ? "is-connected" : ""
-                  } ${agentBusy ? "is-busy" : ""}`}
-                  title={
-                    isZh
-                      ? "外部 Agent 控制 (MCP)：连接 Antigravity / Claude Code / Cursor"
-                      : "External Agent Control (MCP)"
-                  }
-                  onClick={() => setAgentOpen(true)}
-                >
-                  <span
-                    className={`agent-btn-dot ${
-                      !agentConfig.enabled
-                        ? "is-off"
-                        : agentBusy
-                          ? "is-busy"
-                          : agentStatus === "connected"
-                            ? "is-ok"
-                            : "is-warn"
-                    }`}
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.9"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
                     aria-hidden="true"
-                  />
-                  <span>Agent</span>
+                  >
+                    <rect x="3" y="4" width="18" height="16" rx="2" />
+                    <path d="M3 10h18M9 4v16M15 4v16" />
+                  </svg>
+                  <span>{isZh ? "表格" : "Table"}</span>
                 </button>
               </>
             )}
+
+            <span className="topbar-divider" aria-hidden="true" />
+
+            {!readOnly && (
+              <button
+                type="button"
+                className={`topbar-btn agent-open-btn ${
+                  agentConfig.enabled && agentStatus === "connected" ? "is-connected" : ""
+                } ${agentBusy ? "is-busy" : ""}`}
+                title={
+                  isZh
+                    ? "外部 Agent 控制 (MCP)：连接 Antigravity / Claude Code / Cursor"
+                    : "External Agent Control (MCP)"
+                }
+                onClick={() => setAgentOpen(true)}
+              >
+                <span
+                  className={`agent-btn-dot ${
+                    !agentConfig.enabled
+                      ? "is-off"
+                      : agentBusy
+                        ? "is-busy"
+                        : agentStatus === "connected"
+                          ? "is-ok"
+                          : "is-warn"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>Agent</span>
+              </button>
+            )}
+
             <button
-              className="btn small share-open-btn"
+              type="button"
+              className="topbar-btn"
               title={isZh ? "生成端到端加密只读分享链接" : "Create encrypted read-only share link"}
               onClick={() => setShareOpen(true)}
             >
               <svg
-                width="13"
-                height="13"
+                width="13.5"
+                height="13.5"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -923,20 +988,6 @@ function BoardCanvas({ id }) {
               </svg>
               <span>{isZh ? "分享" : "Share"}</span>
             </button>
-            <input
-              className="title-input"
-              value={title}
-              aria-label={isZh ? "画板名称" : "Board title"}
-              onChange={(e) => setTitle(e.target.value)}
-              onBlur={handleTitleBlur}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") e.currentTarget.blur();
-              }}
-              disabled={readOnly}
-            />
-            <span className="status" data-testid="save-status">
-              {status}
-            </span>
           </div>
         )}
       >
@@ -1046,6 +1097,7 @@ function BoardCanvas({ id }) {
           status={agentStatus}
           logs={agentLogs}
           isZh={isZh}
+          dark={api?.getAppState()?.theme === "dark"}
           onToggleEnabled={() => {
             setAgentConfig((prev) =>
               saveBoardAgentConfig(id, { ...prev, enabled: !prev.enabled })

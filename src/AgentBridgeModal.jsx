@@ -13,6 +13,7 @@ export default function AgentBridgeModal({
   status,
   logs,
   isZh,
+  dark,
   onToggleEnabled,
   onChangeMode,
   onRotateSecret,
@@ -86,7 +87,7 @@ export default function AgentBridgeModal({
 
   return (
     <div
-      className="modal-backdrop"
+      className={`modal-backdrop ${dark ? "theme-dark" : ""}`}
       role="dialog"
       aria-modal="true"
       aria-label={isZh ? "外部 Agent 控制 (MCP)" : "External Agent Control (MCP)"}
@@ -94,10 +95,10 @@ export default function AgentBridgeModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="modal-card agent-modal">
+      <div className="island modal-card agent-modal">
         <div className="modal-head">
           <div>
-            <h2>{isZh ? "外部 Agent 控制 (MCP)" : "External Agent Control (MCP)"}</h2>
+            <h3>{isZh ? "外部 Agent 控制 (MCP)" : "External Agent Control (MCP)"}</h3>
             <p className="modal-sub">
               {isZh
                 ? "凭证绑定到当前画板，Antigravity / Claude Code / Cursor 可实时读写画布"

@@ -219,13 +219,37 @@ export default function ShareView() {
         renderEmbeddable={renderEmbeddable}
         UIOptions={{ canvasActions: { toggleTheme: true } }}
         renderTopRightUI={() => (
-          <div className="topbar share-topbar">
+          <div className="board-topbar-island share-topbar">
+            <button
+              type="button"
+              className="topbar-btn icon-only"
+              title={isZh ? "返回画板列表" : "Back to boards"}
+              aria-label={isZh ? "返回画板列表" : "Back to boards"}
+              onClick={() => navigate("/")}
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M19 12H5" />
+                <path d="m12 19-7-7 7-7" />
+              </svg>
+            </button>
             <span className="share-badge">{isZh ? "只读分享" : "Read-only"}</span>
             <span className="share-title" title={state.data.title}>
               {state.data.title}
             </span>
+            <span className="topbar-divider" aria-hidden="true" />
             <button
-              className="btn small share-copy-btn"
+              type="button"
+              className="topbar-btn is-primary"
               disabled={copying}
               onClick={handleCopyToMyBoards}
             >
@@ -236,12 +260,6 @@ export default function ShareView() {
                 : isZh
                   ? "复制到我的画板"
                   : "Copy to my boards"}
-            </button>
-            <button
-              className="btn small"
-              onClick={() => navigate("/")}
-            >
-              {isZh ? "← 列表" : "← Boards"}
             </button>
           </div>
         )}
