@@ -4,6 +4,7 @@ import {
   exportToCanvas,
   exportToSvg,
   loadFromBlob,
+  serializeAsJSON,
 } from "@excalidraw/excalidraw";
 import {
   channel,
@@ -11,11 +12,13 @@ import {
   createBoardWithData,
   createFolder,
   deleteBoard,
+  deleteBoards,
   deleteFolder,
   listBoards,
   listFolders,
   loadBoard,
   moveBoard,
+  moveBoards,
   renameBoard,
   renameFolder,
   stripAppState,
@@ -418,9 +421,15 @@ export default function Home() {
   const [newFolderName, setNewFolderName] = useState("");
   const [editingFolderId, setEditingFolderId] = useState(null);
   const [editingFolderName, setEditingFolderName] = useState("");
-  const [dragBoardId, setDragBoardId] = useState(null);
+  const [dragBoardIds, setDragBoardIds] = useState([]);
   const [dragOverTarget, setDragOverTarget] = useState(null); // "unfiled" | folderId
   const [moveMenuBoardId, setMoveMenuBoardId] = useState(null);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [batchMoveOpen, setBatchMoveOpen] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState(null); // { x, y, kind: "board"|"folder"|"canvas", boardId?, folderId?, moveExpanded? }
+  const [marquee, setMarquee] = useState(null); // { left, top, width, height }
+  const lastSelectedIdRef = useRef(null);
+  const marqueeSuppressClickRef = useRef(0);
 
   const [editingId, setEditingId] = useState(null);
   const [editingTitle, setEditingTitle] = useState("");
@@ -734,19 +743,77 @@ export default function Home() {
     await refresh();
   };
 
+  const handleMoveBoards = async (ids, targetFolderId) => {
+    const list = Array.from(new Set((ids || []).filter(Boolean)));
+    if (list.length === 0) return;
+    setMoveMenuBoardId(null);
+    setBatchMoveOpen(false);
+    setCtxMenu(null);
+    await moveBoards(list, targetFolderId || null);
+    setSelectedIds(new Set());
+    scheduleAutoSync(2000);
+    await refresh();
+  };
+
+  const handleDeleteBoards = async (ids) => {
+    const list = Array.from(new Set((ids || []).filter(Boolean)));
+    if (list.length === 0) return;
+    setCtxMenu(null);
+    const msg =
+      list.length === 1
+        ? isZh
+          ? `确定删除画板「${(boards || []).find((b) => b.id === list[0])?.title || ""}」吗？此操作无法撤销。`
+          : `Delete "${(boards || []).find((b) => b.id === list[0])?.title || ""}"? This cannot be undone.`
+        : isZh
+          ? `确定删除选中的 ${list.length} 个画板吗？此操作无法撤销。`
+          : `Delete ${list.length} selected boards? This cannot be undone.`;
+    if (!confirm(msg)) return;
+    await deleteBoards(list);
+    setSelectedIds(new Set());
+    scheduleAutoSync(2000);
+    await refresh();
+  };
+
+  const handleExportBoard = async (board) => {
+    setCtxMenu(null);
+    const { scene, files } = await loadBoard(board.id);
+    const json = serializeAsJSON(
+      scene?.elements || [],
+      scene?.appState || {},
+      files || {}
+    );
+    const blob = new Blob([json], { type: "application/vnd.excalidraw+json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(board.title || "board").replace(/[\\/:*?"<>|]/g, "_")}.excalidraw`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+
   const handleBoardDragStart = (e, boardId) => {
-    setDragBoardId(boardId);
+    const dragging =
+      selectedIds.has(boardId) && selectedIds.size > 1
+        ? Array.from(selectedIds)
+        : [boardId];
+    setDragBoardIds(dragging);
     e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData("text/x-board-id", boardId);
+    e.dataTransfer.setData("application/x-board-ids", JSON.stringify(dragging));
+    e.dataTransfer.setData("text/x-board-id", dragging[0]);
   };
 
   const handleBoardDragEnd = () => {
-    setDragBoardId(null);
+    setDragBoardIds([]);
     setDragOverTarget(null);
   };
 
   const handleFolderDragOver = (e, targetKey) => {
-    if (!dragBoardId && !e.dataTransfer.types?.includes("text/x-board-id")) return;
+    if (
+      dragBoardIds.length === 0 &&
+      !e.dataTransfer.types?.includes("application/x-board-ids") &&
+      !e.dataTransfer.types?.includes("text/x-board-id")
+    ) {
+      return;
+    }
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
     if (dragOverTarget !== targetKey) setDragOverTarget(targetKey);
@@ -754,11 +821,22 @@ export default function Home() {
 
   const handleFolderDrop = async (e, targetFolderId) => {
     e.preventDefault();
-    const droppedId = e.dataTransfer.getData("text/x-board-id") || dragBoardId;
-    setDragBoardId(null);
+    let ids = dragBoardIds;
+    try {
+      const rawJson = e.dataTransfer.getData("application/x-board-ids");
+      if (rawJson) {
+        const parsed = JSON.parse(rawJson);
+        if (Array.isArray(parsed) && parsed.length > 0) ids = parsed;
+      }
+    } catch {}
+    if (!ids || ids.length === 0) {
+      const single = e.dataTransfer.getData("text/x-board-id");
+      if (single) ids = [single];
+    }
+    setDragBoardIds([]);
     setDragOverTarget(null);
-    if (!droppedId) return;
-    await handleMoveBoard(droppedId, targetFolderId);
+    if (!ids || ids.length === 0) return;
+    await handleMoveBoards(ids, targetFolderId);
   };
 
   const filtered = useMemo(() => {
@@ -773,6 +851,232 @@ export default function Home() {
     }
     return list.filter((b) => b.folderId === activeFolder);
   }, [boards, query, activeFolder, folderMap]);
+
+  // Clear selection when switching folder or search query so hidden items aren't affected
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setBatchMoveOpen(false);
+    setCtxMenu(null);
+  }, [activeFolder, query]);
+
+  // Close context menu & batch popover on outside click / Escape / scroll / resize
+  useEffect(() => {
+    if (!ctxMenu && !batchMoveOpen) return;
+    const onDown = (e) => {
+      if (ctxMenu && !e.target.closest?.(".ctx-menu")) {
+        setCtxMenu(null);
+      }
+      if (batchMoveOpen && !e.target.closest?.(".batch-move-wrap")) {
+        setBatchMoveOpen(false);
+      }
+    };
+    const onDismiss = () => {
+      setCtxMenu(null);
+    };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("resize", onDismiss);
+    window.addEventListener("scroll", onDismiss, true);
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("resize", onDismiss);
+      window.removeEventListener("scroll", onDismiss, true);
+    };
+  }, [ctxMenu, batchMoveOpen]);
+
+  // Keyboard shortcuts: Ctrl/Cmd+A (select all), Escape (clear), Delete (batch delete)
+  useEffect(() => {
+    const onKey = (e) => {
+      if (davModalOpen || editingId || editingFolderId || creatingFolderParent !== undefined) {
+        return;
+      }
+      const tag = document.activeElement?.tagName;
+      const inInput = tag === "INPUT" || tag === "TEXTAREA";
+
+      if (e.key === "Escape") {
+        if (ctxMenu) {
+          setCtxMenu(null);
+          return;
+        }
+        if (batchMoveOpen) {
+          setBatchMoveOpen(false);
+          return;
+        }
+        if (selectedIds.size > 0) {
+          setSelectedIds(new Set());
+        }
+        return;
+      }
+
+      if (inInput) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a" && filtered.length > 0) {
+        e.preventDefault();
+        setSelectedIds(new Set(filtered.map((b) => b.id)));
+        return;
+      }
+
+      if ((e.key === "Delete" || e.key === "Backspace") && selectedIds.size > 0) {
+        e.preventDefault();
+        handleDeleteBoards(Array.from(selectedIds));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [
+    davModalOpen,
+    editingId,
+    editingFolderId,
+    creatingFolderParent,
+    ctxMenu,
+    batchMoveOpen,
+    selectedIds,
+    filtered,
+  ]);
+
+  const toggleSelectBoard = (boardId, e = null) => {
+    const shift = Boolean(e?.shiftKey);
+    if (shift && lastSelectedIdRef.current) {
+      const idxA = filtered.findIndex((b) => b.id === lastSelectedIdRef.current);
+      const idxB = filtered.findIndex((b) => b.id === boardId);
+      if (idxA !== -1 && idxB !== -1) {
+        const [lo, hi] = idxA < idxB ? [idxA, idxB] : [idxB, idxA];
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          for (let i = lo; i <= hi; i += 1) next.add(filtered[i].id);
+          return next;
+        });
+        lastSelectedIdRef.current = boardId;
+        return;
+      }
+    }
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(boardId)) next.delete(boardId);
+      else next.add(boardId);
+      return next;
+    });
+    lastSelectedIdRef.current = boardId;
+  };
+
+  const handleBoardLinkClick = (e, board) => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      e.preventDefault();
+      toggleSelectBoard(board.id, e);
+      return;
+    }
+    if (e.button === 0) {
+      e.preventDefault();
+      navigate(`/board/${board.id}`);
+    }
+  };
+
+  const openContextMenu = (e, payload) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMoveMenuBoardId(null);
+    setBatchMoveOpen(false);
+    const menuW = 224;
+    const menuH = 290;
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH));
+    setCtxMenu({ ...payload, x, y, moveExpanded: false });
+  };
+
+  const handleBoardContextMenu = (e, board) => {
+    if (!selectedIds.has(board.id)) {
+      setSelectedIds(new Set([board.id]));
+      lastSelectedIdRef.current = board.id;
+    }
+    openContextMenu(e, { kind: "board", boardId: board.id });
+  };
+
+  const handleFolderContextMenu = (e, folder) => {
+    openContextMenu(e, { kind: "folder", folderId: folder.id });
+  };
+
+  const handleCanvasContextMenu = (e) => {
+    const target = e.target;
+    if (
+      target instanceof Element &&
+      target.closest(
+        ".bar-island, .board-tile, .folder-item, .subfolder-card, .modal-backdrop, .ctx-menu, .batch-bar"
+      )
+    ) {
+      return;
+    }
+    openContextMenu(e, { kind: "canvas" });
+  };
+
+  // Rubber-band marquee box selection on empty background
+  const handleCanvasPointerDown = (e) => {
+    if (e.button !== 0) return;
+    if (davModalOpen || editingId || editingFolderId || creatingFolderParent !== undefined) {
+      return;
+    }
+    const target = e.target;
+    if (
+      !(target instanceof Element) ||
+      target.closest(
+        ".bar-island, .folder-sidebar, .board-tile, .subfolder-card, .modal-backdrop, .ctx-menu, .batch-bar, .move-popover, button, input, a, textarea, select"
+      )
+    ) {
+      return;
+    }
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+    const baseSelection = additive ? new Set(selectedIds) : new Set();
+    let active = false;
+
+    const onMove = (ev) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!active && Math.hypot(dx, dy) < 5) return;
+      if (!active) {
+        active = true;
+        setCtxMenu(null);
+        document.body.classList.add("is-marquee-selecting");
+      }
+      const left = Math.min(startX, ev.clientX);
+      const top = Math.min(startY, ev.clientY);
+      const width = Math.abs(dx);
+      const height = Math.abs(dy);
+      setMarquee({ left, top, width, height });
+
+      const right = left + width;
+      const bottom = top + height;
+      const next = new Set(baseSelection);
+      const cards = document.querySelectorAll("li.board-tile[data-board-id]");
+      cards.forEach((card) => {
+        const r = card.getBoundingClientRect();
+        const intersects =
+          r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom;
+        if (intersects) {
+          const bid = card.getAttribute("data-board-id");
+          if (bid) next.add(bid);
+        }
+      });
+      setSelectedIds(next);
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      document.body.classList.remove("is-marquee-selecting");
+      if (active) {
+        marqueeSuppressClickRef.current = performance.now() + 120;
+        setMarquee(null);
+      } else if (!additive && selectedIds.size > 0) {
+        setSelectedIds(new Set());
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
 
   const renderFolderNodes = (parentId = null, depth = 0) => {
     const items = childrenByParent.get(parentId) || [];
@@ -797,6 +1101,7 @@ export default function Home() {
                   setQuery("");
                   setActiveFolder(folder.id);
                 }}
+                onContextMenu={(e) => handleFolderContextMenu(e, folder)}
                 onDragOver={(e) => handleFolderDragOver(e, folder.id)}
                 onDragLeave={() => {
                   if (dragOverTarget === folder.id) setDragOverTarget(null);
@@ -927,7 +1232,11 @@ export default function Home() {
   };
 
   return (
-    <div className={`canvas-page ${dark ? "theme-dark" : ""}`}>
+    <div
+      className={`canvas-page ${dark ? "theme-dark" : ""} ${selectedIds.size > 0 ? "has-selection" : ""}`}
+      onPointerDown={handleCanvasPointerDown}
+      onContextMenu={handleCanvasContextMenu}
+    >
       <header className="canvas-topbar">
         <div className="island bar-island">
           <div className="brand-group">
@@ -1345,6 +1654,7 @@ export default function Home() {
                       type="button"
                       className={`island subfolder-card ${dragOverTarget === sub.id ? "is-drag-over" : ""}`}
                       onClick={() => setActiveFolder(sub.id)}
+                      onContextMenu={(e) => handleFolderContextMenu(e, sub)}
                       onDragOver={(e) => handleFolderDragOver(e, sub.id)}
                       onDragLeave={() => {
                         if (dragOverTarget === sub.id) setDragOverTarget(null);
@@ -1484,28 +1794,55 @@ export default function Home() {
                           : null;
                       const showFolderPill =
                         boardFolder && (activeFolder === "all" || Boolean(query.trim()));
+                      const isSelected = selectedIds.has(board.id);
+                      const isDragging = dragBoardIds.includes(board.id);
                       return (
                         <li
-                          className={`board-tile ${dragBoardId === board.id ? "is-dragging" : ""}`}
+                          className={`board-tile ${isSelected ? "is-selected" : ""} ${isDragging ? "is-dragging" : ""}`}
                           key={board.id}
+                          data-board-id={board.id}
                           draggable={editingId !== board.id}
+                          onClick={(e) => {
+                            if (
+                              (e.ctrlKey || e.metaKey || e.shiftKey) &&
+                              !(e.target instanceof Element && e.target.closest("a, button, input"))
+                            ) {
+                              e.preventDefault();
+                              toggleSelectBoard(board.id, e);
+                            }
+                          }}
                           onDragStart={(e) => handleBoardDragStart(e, board.id)}
                           onDragEnd={handleBoardDragEnd}
+                          onContextMenu={(e) => handleBoardContextMenu(e, board)}
                         >
+                          <button
+                            type="button"
+                            className={`tile-select-chk ${isSelected ? "checked" : ""}`}
+                            aria-label={
+                              isSelected
+                                ? isZh
+                                  ? "取消选择"
+                                  : "Deselect"
+                                : isZh
+                                  ? "选择画板"
+                                  : "Select board"
+                            }
+                            aria-pressed={isSelected}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleSelectBoard(board.id, e);
+                            }}
+                          >
+                            {isSelected && (
+                              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M20 6 9 17l-5-5" />
+                              </svg>
+                            )}
+                          </button>
                           <a
                             className="tile-preview-link"
                             href={`/board/${board.id}`}
-                            onClick={(e) => {
-                              if (
-                                !e.metaKey &&
-                                !e.ctrlKey &&
-                                !e.shiftKey &&
-                                e.button === 0
-                              ) {
-                                e.preventDefault();
-                                navigate(`/board/${board.id}`);
-                              }
-                            }}
+                            onClick={(e) => handleBoardLinkClick(e, board)}
                           >
                             <BoardPreview
                               boardId={board.id}
@@ -1532,17 +1869,7 @@ export default function Home() {
                                 <a
                                   className="tile-title"
                                   href={`/board/${board.id}`}
-                                  onClick={(e) => {
-                                    if (
-                                      !e.metaKey &&
-                                      !e.ctrlKey &&
-                                      !e.shiftKey &&
-                                      e.button === 0
-                                    ) {
-                                      e.preventDefault();
-                                      navigate(`/board/${board.id}`);
-                                    }
-                                  }}
+                                  onClick={(e) => handleBoardLinkClick(e, board)}
                                 >
                                   {board.title}
                                 </a>
@@ -1737,6 +2064,388 @@ export default function Home() {
           </button>
         )}
       </footer>
+
+      {/* Marquee rubber-band selection rectangle */}
+      {marquee && (
+        <div
+          className="marquee-box"
+          style={{
+            left: `${marquee.left}px`,
+            top: `${marquee.top}px`,
+            width: `${marquee.width}px`,
+            height: `${marquee.height}px`,
+          }}
+        />
+      )}
+
+      {/* Floating batch action bar when boards are selected */}
+      {selectedIds.size > 0 && (
+        <div className="island batch-bar" role="region" aria-label={isZh ? "批量操作" : "Batch actions"}>
+          <span className="batch-count">
+            {isZh ? `已选 ${selectedIds.size} 项` : `${selectedIds.size} selected`}
+          </span>
+
+          <button
+            type="button"
+            className="batch-link-btn"
+            onClick={() => {
+              if (selectedIds.size === filtered.length) {
+                setSelectedIds(new Set());
+              } else {
+                setSelectedIds(new Set(filtered.map((b) => b.id)));
+              }
+            }}
+          >
+            {selectedIds.size === filtered.length
+              ? isZh
+                ? "取消全选"
+                : "Clear all"
+              : isZh
+                ? "全选"
+                : "Select all"}
+          </button>
+
+          <span className="batch-sep" aria-hidden="true" />
+
+          <div className="batch-move-wrap">
+            <button
+              type="button"
+              className="tool-btn outline compact-btn"
+              onClick={() => setBatchMoveOpen((o) => !o)}
+            >
+              <FolderIcon size={13} />
+              <span>{isZh ? "移动到文件夹" : "Move to folder"}</span>
+            </button>
+            {batchMoveOpen && (
+              <div className="island move-popover batch-move-popover" role="menu">
+                <div className="move-popover-head">
+                  {isZh ? `移动 ${selectedIds.size} 个画板到…` : `Move ${selectedIds.size} boards to…`}
+                </div>
+                <button
+                  type="button"
+                  className="move-option"
+                  onClick={() => handleMoveBoards(Array.from(selectedIds), null)}
+                >
+                  <span>{isZh ? "未归类（根目录）" : "Unfiled (Root)"}</span>
+                </button>
+                {flattenedFolders.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className="move-option"
+                    style={{ paddingLeft: `${10 + f.depth * 14}px` }}
+                    onClick={() => handleMoveBoards(Array.from(selectedIds), f.id)}
+                  >
+                    <span className="move-option-label">
+                      <FolderIcon size={12} />
+                      <span>{f.name}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="tool-btn danger-text compact-btn"
+            onClick={() => handleDeleteBoards(Array.from(selectedIds))}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" />
+            </svg>
+            <span>{isZh ? "删除" : "Delete"}</span>
+          </button>
+
+          <button
+            type="button"
+            className="tile-icon-btn"
+            title={isZh ? "取消选择 (Esc)" : "Clear selection (Esc)"}
+            aria-label={isZh ? "取消选择" : "Clear selection"}
+            onClick={() => setSelectedIds(new Set())}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+      )}
+
+      {/* Right-click context menu */}
+      {ctxMenu && (() => {
+        const targetBoard =
+          ctxMenu.kind === "board"
+            ? (boards || []).find((b) => b.id === ctxMenu.boardId) || null
+            : null;
+        const targetFolder =
+          ctxMenu.kind === "folder"
+            ? folderMap.get(ctxMenu.folderId) || null
+            : null;
+        const batchBoardIds =
+          ctxMenu.kind === "board"
+            ? selectedIds.size > 1 && selectedIds.has(ctxMenu.boardId)
+              ? Array.from(selectedIds)
+              : targetBoard
+                ? [targetBoard.id]
+                : []
+            : [];
+        const isMulti = batchBoardIds.length > 1;
+
+        return (
+          <div
+            className="island ctx-menu"
+            role="menu"
+            style={{ left: `${ctxMenu.x}px`, top: `${ctxMenu.y}px` }}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            {ctxMenu.kind === "board" && targetBoard && (
+              <>
+                {isMulti && (
+                  <div className="ctx-head">
+                    {isZh ? `已选 ${batchBoardIds.length} 个画板` : `${batchBoardIds.length} boards selected`}
+                  </div>
+                )}
+
+                {!isMulti && (
+                  <>
+                    <button
+                      type="button"
+                      className="ctx-item"
+                      onClick={() => {
+                        setCtxMenu(null);
+                        navigate(`/board/${targetBoard.id}`);
+                      }}
+                    >
+                      <span>{isZh ? "打开画板" : "Open board"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ctx-item"
+                      onClick={() => {
+                        setCtxMenu(null);
+                        window.open(`/board/${targetBoard.id}`, "_blank");
+                      }}
+                    >
+                      <span>{isZh ? "在新标签页打开" : "Open in new tab"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ctx-item"
+                      onClick={() => {
+                        setCtxMenu(null);
+                        setEditingId(targetBoard.id);
+                        setEditingTitle(targetBoard.title);
+                      }}
+                    >
+                      <span>{isZh ? "重命名" : "Rename"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ctx-item"
+                      onClick={() => handleExportBoard(targetBoard)}
+                    >
+                      <span>{isZh ? "导出 .excalidraw" : "Export .excalidraw"}</span>
+                    </button>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() =>
+                    setCtxMenu((prev) =>
+                      prev ? { ...prev, moveExpanded: !prev.moveExpanded } : null
+                    )
+                  }
+                >
+                  <span>{isZh ? "移动到文件夹" : "Move to folder"}</span>
+                  <span className="ctx-arrow">{ctxMenu.moveExpanded ? "▾" : "▸"}</span>
+                </button>
+
+                {ctxMenu.moveExpanded && (
+                  <div className="ctx-sublist">
+                    <button
+                      type="button"
+                      className={`ctx-item ctx-sub-item ${!isMulti && !targetBoard.folderId ? "active" : ""}`}
+                      onClick={() => handleMoveBoards(batchBoardIds, null)}
+                    >
+                      <span>{isZh ? "未归类（根目录）" : "Unfiled (Root)"}</span>
+                      {!isMulti && !targetBoard.folderId && <span>✓</span>}
+                    </button>
+                    {flattenedFolders.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        className={`ctx-item ctx-sub-item ${!isMulti && targetBoard.folderId === f.id ? "active" : ""}`}
+                        style={{ paddingLeft: `${14 + f.depth * 12}px` }}
+                        onClick={() => handleMoveBoards(batchBoardIds, f.id)}
+                      >
+                        <span className="move-option-label">
+                          <FolderIcon size={12} />
+                          <span>{f.name}</span>
+                        </span>
+                        {!isMulti && targetBoard.folderId === f.id && <span>✓</span>}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="ctx-sep" />
+                <button
+                  type="button"
+                  className="ctx-item danger"
+                  onClick={() => handleDeleteBoards(batchBoardIds)}
+                >
+                  <span>
+                    {isMulti
+                      ? isZh
+                        ? `删除选中的 ${batchBoardIds.length} 个画板`
+                        : `Delete ${batchBoardIds.length} boards`
+                      : isZh
+                        ? "删除画板"
+                        : "Delete board"}
+                  </span>
+                </button>
+              </>
+            )}
+
+            {ctxMenu.kind === "folder" && targetFolder && (
+              <>
+                <div className="ctx-head">{targetFolder.name}</div>
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    setQuery("");
+                    setActiveFolder(targetFolder.id);
+                  }}
+                >
+                  <span>{isZh ? "打开文件夹" : "Open folder"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={async () => {
+                    setCtxMenu(null);
+                    const b = await createBoard(formatBoardDate(), undefined, targetFolder.id);
+                    scheduleAutoSync(2000);
+                    navigate(`/board/${b.id}`);
+                  }}
+                >
+                  <span>{isZh ? "在此新建画板" : "New board here"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    startCreateFolder(targetFolder.id);
+                  }}
+                >
+                  <span>{isZh ? "新建子文件夹" : "New subfolder"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    setEditingFolderId(targetFolder.id);
+                    setEditingFolderName(targetFolder.name);
+                  }}
+                >
+                  <span>{isZh ? "重命名" : "Rename"}</span>
+                </button>
+                <div className="ctx-sep" />
+                <button
+                  type="button"
+                  className="ctx-item danger"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    handleDeleteFolder(targetFolder);
+                  }}
+                >
+                  <span>{isZh ? "删除文件夹" : "Delete folder"}</span>
+                </button>
+              </>
+            )}
+
+            {ctxMenu.kind === "canvas" && (
+              <>
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    handleCreate(false);
+                  }}
+                >
+                  <span>{isZh ? "新建画板" : "New board"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    startCreateFolder(currentFolderId);
+                  }}
+                >
+                  <span>
+                    {currentFolderId
+                      ? isZh
+                        ? "新建子文件夹"
+                        : "New subfolder"
+                      : isZh
+                        ? "新建文件夹"
+                        : "New folder"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    fileInputRef.current?.click();
+                  }}
+                >
+                  <span>{isZh ? "导入 .excalidraw" : "Import .excalidraw"}</span>
+                </button>
+                {filtered.length > 0 && (
+                  <>
+                    <div className="ctx-sep" />
+                    <button
+                      type="button"
+                      className="ctx-item"
+                      onClick={() => {
+                        setCtxMenu(null);
+                        setSelectedIds(new Set(filtered.map((b) => b.id)));
+                      }}
+                    >
+                      <span>{isZh ? "全选当前画板" : "Select all boards"}</span>
+                      <span className="ctx-kbd">Ctrl+A</span>
+                    </button>
+                  </>
+                )}
+                {davConfig.enabled && (
+                  <>
+                    <div className="ctx-sep" />
+                    <button
+                      type="button"
+                      className="ctx-item"
+                      onClick={() => {
+                        setCtxMenu(null);
+                        runManualSync();
+                      }}
+                    >
+                      <span>{isZh ? "立即同步 WebDAV" : "Sync WebDAV now"}</span>
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })()}
 
       {davModalOpen && (
         <WebDAVModal

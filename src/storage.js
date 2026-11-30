@@ -201,36 +201,73 @@ export async function deleteFolderFromRemote(id, deletedAt) {
 }
 
 export function moveBoard(id, folderId = null) {
+  return moveBoards([id], folderId).then((count) => count > 0);
+}
+
+export function moveBoards(ids, folderId = null) {
+  const uniqueIds = Array.from(new Set((ids || []).filter(Boolean)));
+  if (uniqueIds.length === 0) return Promise.resolve(0);
   const nextFolderId = folderId || null;
+  const now = Date.now();
   return store(
     "readwrite",
     (objectStore) =>
       new Promise((resolve, reject) => {
-        const req = objectStore.get(metaKey(id));
-        req.onsuccess = () => {
-          if (!req.result) return resolve(false);
-          if ((req.result.folderId || null) === nextFolderId) return resolve(true);
-          const now = Date.now();
-          const contentUpdatedAt =
-            req.result.contentUpdatedAt ?? req.result.updatedAt ?? req.result.createdAt ?? now;
-          const titleUpdatedAt =
-            req.result.titleUpdatedAt ?? req.result.updatedAt ?? req.result.createdAt ?? now;
-          objectStore.put(
-            {
-              ...req.result,
-              folderId: nextFolderId,
-              contentUpdatedAt,
-              titleUpdatedAt,
-              folderUpdatedAt: now,
-            },
-            metaKey(id)
-          );
-          resolve(true);
-          notify("list", id);
+        let changed = 0;
+        for (const id of uniqueIds) {
+          const req = objectStore.get(metaKey(id));
+          req.onsuccess = () => {
+            if (!req.result) return;
+            if ((req.result.folderId || null) === nextFolderId) return;
+            const contentUpdatedAt =
+              req.result.contentUpdatedAt ?? req.result.updatedAt ?? req.result.createdAt ?? now;
+            const titleUpdatedAt =
+              req.result.titleUpdatedAt ?? req.result.updatedAt ?? req.result.createdAt ?? now;
+            objectStore.put(
+              {
+                ...req.result,
+                folderId: nextFolderId,
+                contentUpdatedAt,
+                titleUpdatedAt,
+                folderUpdatedAt: now,
+              },
+              metaKey(id)
+            );
+            changed += 1;
+          };
+        }
+        objectStore.transaction.oncomplete = () => {
+          if (changed > 0) notify("list");
+          resolve(changed);
         };
-        req.onerror = () => reject(req.error);
+        objectStore.transaction.onerror = () =>
+          reject(objectStore.transaction.error);
       })
   );
+}
+
+export async function deleteBoards(ids) {
+  const uniqueIds = Array.from(new Set((ids || []).filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+  const deletedAt = Date.now();
+  await store(
+    "readwrite",
+    (objectStore) =>
+      new Promise((resolve, reject) => {
+        for (const id of uniqueIds) {
+          objectStore.delete(metaKey(id));
+          objectStore.delete(sceneKey(id));
+          objectStore.delete(filesKey(id));
+          objectStore.put({ id, deletedAt }, tombstoneKey(id));
+        }
+        objectStore.transaction.oncomplete = () => resolve();
+        objectStore.transaction.onerror = () =>
+          reject(objectStore.transaction.error);
+      })
+  );
+  for (const id of uniqueIds) notify("deleted", id);
+  notify("list");
+  return uniqueIds.length;
 }
 
 export const getBoardMeta = (id) => get(metaKey(id), store);
