@@ -50,8 +50,37 @@ import {
 } from "./agentBridge";
 import { executeAgentTool } from "./agentEngine";
 import AgentBridgeModal from "./AgentBridgeModal";
+import BoardSidebar from "./BoardSidebar";
+import {
+  NOTE_PLACEHOLDER_EN,
+  NOTE_PLACEHOLDER_ZH,
+  createDefaultNoteAnchorSpec,
+  enforcePinnedPositions,
+  extractBoardOutline,
+} from "./outlineCore";
 
 const LANG_KEY = "excalidraw-multi:lang";
+const SIDEBAR_OPEN_KEY = "excalidraw-multi:board-sidebar-open";
+const SIDEBAR_TAB_KEY = "excalidraw-multi:board-sidebar-tab";
+
+function getInitialSidebarOpen() {
+  try {
+    const saved = localStorage.getItem(SIDEBAR_OPEN_KEY);
+    if (saved === "1") return true;
+    if (saved === "0") return false;
+  } catch {}
+  return typeof window !== "undefined" ? window.innerWidth >= 900 : true;
+}
+
+function getInitialSidebarTab() {
+  try {
+    const saved = localStorage.getItem(SIDEBAR_TAB_KEY);
+    if (saved === "files" || saved === "outline" || saved === "props") {
+      return saved;
+    }
+  } catch {}
+  return "files";
+}
 
 function getSavedLang() {
   try {
@@ -93,6 +122,12 @@ function BoardCanvas({ id }) {
   const [agentToast, setAgentToast] = useState("");
   const [agentLogs, setAgentLogs] = useState([]);
   const [pendingAgentConfirm, setPendingAgentConfirm] = useState(null);
+  const [sidebarOpen, setSidebarOpen] = useState(getInitialSidebarOpen);
+  const [sidebarTab, setSidebarTab] = useState(getInitialSidebarTab);
+  const [isDark, setIsDark] = useState(false);
+  const [outlineItems, setOutlineItems] = useState([]);
+  const [hasPropsPanel, setHasPropsPanel] = useState(false);
+  const [noteAnchorState, setNoteAnchorState] = useState(null); // { id, pinned, isPlaceholder, selected, left, top }
 
   const agentModeRef = useRef(agentConfig.mode);
   agentModeRef.current = agentConfig.mode;
@@ -101,6 +136,7 @@ function BoardCanvas({ id }) {
   const langRef = useRef(langCode);
   langRef.current = langCode;
   const agentToastTimerRef = useRef(null);
+  const outlineHashRef = useRef("");
 
   const readyRef = useRef(false);
   const readOnlyRef = useRef(false);
@@ -243,7 +279,35 @@ function BoardCanvas({ id }) {
         setTitle(meta.title);
         document.title = `${meta.title} · Excalidraw`;
         const { scene, files } = await loadBoard(id);
-        const initialElements = scene?.elements || [];
+        let initialElements = scene?.elements || [];
+        const hasLiveElements = initialElements.some((el) => el && !el.isDeleted);
+        let seededNote = false;
+        if (!hasLiveElements && !readOnlyRef.current) {
+          const isZhNow = langRef.current === "zh-CN";
+          const spec = createDefaultNoteAnchorSpec({
+            id: `note_${newId()}`,
+            isZh: isZhNow,
+            cjkFont: getDefaultCjkFontId(),
+            isDark: scene?.appState?.theme === "dark",
+          });
+          const [restoredNote] = restoreElements([spec], null);
+          if (restoredNote) {
+            const measured = measureNativeTextBox(
+              restoredNote.text,
+              restoredNote.fontSize || 20,
+              getElementFontFamilyStr(restoredNote),
+              restoredNote.lineHeight || 1.3
+            );
+            initialElements = [
+              {
+                ...restoredNote,
+                width: Math.max(measured.width + 12, 360),
+                height: Math.max(measured.height, 28),
+              },
+            ];
+            seededNote = true;
+          }
+        }
         markLegacyTextIds(initialElements);
         knownTextIdsRef.current = new Set(
           initialElements.filter((el) => el?.type === "text").map((el) => el.id)
@@ -251,14 +315,22 @@ function BoardCanvas({ id }) {
         preloadSceneCjkFonts(initialElements);
         fileIdsRef.current = new Set(Object.keys(files));
         versionHashRef.current = hashElements(initialElements);
+        setIsDark(scene?.appState?.theme === "dark");
+        setOutlineItems(
+          extractBoardOutline(initialElements, { isZh: langRef.current === "zh-CN" })
+        );
         setTimeout(() => {
           readyRef.current = true;
         }, 0);
         return {
           elements: initialElements,
-          appState: { ...(scene?.appState || {}), collaborators: new Map() },
+          appState: {
+            ...(scene?.appState || {}),
+            ...(seededNote ? { scrollX: 0, scrollY: 0 } : {}),
+            collaborators: new Map(),
+          },
           files,
-          scrollToContent: !scene?.appState,
+          scrollToContent: !seededNote && !scene?.appState,
         };
       })(),
     [id]
@@ -309,31 +381,130 @@ function BoardCanvas({ id }) {
 
   const handleChange = useCallback(
     (elements, appState, files) => {
+      const nextDark = appState?.theme === "dark";
+      setIsDark((prev) => (prev === nextDark ? prev : nextDark));
+
+      // Keep live outline & OneNote anchor state synchronized
+      const activeNote = elements.find(
+        (el) => el && !el.isDeleted && el.type === "text" && el.customData?.isNoteAnchor
+      );
+      if (activeNote) {
+        const isSelected = Boolean(appState?.selectedElementIds?.[activeNote.id]);
+        const isEditing = appState?.editingTextElement?.id === activeNote.id;
+        const zoom = appState?.zoom?.value || 1;
+        const left = (activeNote.x + (appState?.scrollX || 0)) * zoom;
+        const top = (activeNote.y + (appState?.scrollY || 0)) * zoom;
+        setNoteAnchorState((prev) => {
+          const next = {
+            id: activeNote.id,
+            pinned: Boolean(activeNote.customData?.pinned),
+            isPlaceholder: Boolean(activeNote.customData?.isPlaceholder),
+            selected: isSelected && !isEditing,
+            left: Math.round(left),
+            top: Math.round(top),
+          };
+          if (
+            prev &&
+            prev.id === next.id &&
+            prev.pinned === next.pinned &&
+            prev.isPlaceholder === next.isPlaceholder &&
+            prev.selected === next.selected &&
+            Math.abs(prev.left - next.left) < 2 &&
+            Math.abs(prev.top - next.top) < 2
+          ) {
+            return prev;
+          }
+          return next;
+        });
+      } else {
+        setNoteAnchorState((prev) => (prev ? null : prev));
+      }
+
+      const hash = hashElements(elements);
+      const elementsChanged = hash !== versionHashRef.current;
+
+      if (elementsChanged || outlineHashRef.current === "") {
+        const nextOutline = extractBoardOutline(elements, {
+          isZh: langRef.current === "zh-CN",
+        });
+        const sig = nextOutline
+          .map((o) => `${o.id}:${o.text}:${o.depth}:${o.meta}`)
+          .join("|");
+        if (sig !== outlineHashRef.current) {
+          outlineHashRef.current = sig;
+          setOutlineItems(nextOutline);
+        }
+      }
+
       if (!readyRef.current || readOnlyRef.current) return;
 
-      // Stamp the active default Chinese font onto newly created text elements
-      // once the user finishes typing, so changing the default later won't alter them.
-      if (!appState?.editingTextElement && api) {
-        const unstampedIds = [];
-        for (const el of elements) {
+      // Enforce pinned position & promote placeholder note to real note once edited
+      if (api) {
+        const isDraggingAny = Boolean(appState?.draggingElement);
+        let mutated = null;
+
+        if (!isDraggingAny) {
+          const pinRes = enforcePinnedPositions(elements);
+          if (pinRes.changed) {
+            mutated = pinRes.elements;
+          }
+        }
+
+        // Promote placeholder note to real primary-ink text as soon as user enters content
+        const sourceList = mutated || elements;
+        let promoted = false;
+        const afterPromote = sourceList.map((el) => {
           if (
             el &&
             !el.isDeleted &&
             el.type === "text" &&
-            !knownTextIdsRef.current.has(el.id)
+            el.customData?.isPlaceholder
           ) {
-            knownTextIdsRef.current.add(el.id);
-            if (!el.customData?.cjkFont) {
-              unstampedIds.push(el.id);
+            const raw = (el.originalText ?? el.text ?? "").trim();
+            if (
+              raw.length > 0 &&
+              raw !== NOTE_PLACEHOLDER_ZH &&
+              raw !== NOTE_PLACEHOLDER_EN
+            ) {
+              promoted = true;
+              return {
+                ...el,
+                strokeColor: "#1e1e1e",
+                customData: {
+                  ...el.customData,
+                  isPlaceholder: false,
+                },
+              };
             }
           }
+          return el;
+        });
+        if (promoted) {
+          mutated = afterPromote;
         }
-        if (unstampedIds.length > 0) {
-          const stampFont = getDefaultCjkFontId();
-          const idSet = new Set(unstampedIds);
-          const stamped = api
-            .getSceneElementsIncludingDeleted()
-            .map((el) =>
+
+        // Stamp the active default Chinese font onto newly created text elements
+        // once the user finishes typing, so changing the default later won't alter them.
+        if (!appState?.editingTextElement) {
+          const base = mutated || elements;
+          const unstampedIds = [];
+          for (const el of base) {
+            if (
+              el &&
+              !el.isDeleted &&
+              el.type === "text" &&
+              !knownTextIdsRef.current.has(el.id)
+            ) {
+              knownTextIdsRef.current.add(el.id);
+              if (!el.customData?.cjkFont) {
+                unstampedIds.push(el.id);
+              }
+            }
+          }
+          if (unstampedIds.length > 0) {
+            const stampFont = getDefaultCjkFontId();
+            const idSet = new Set(unstampedIds);
+            mutated = base.map((el) =>
               idSet.has(el.id)
                 ? {
                     ...el,
@@ -341,14 +512,20 @@ function BoardCanvas({ id }) {
                   }
                 : el
             );
+          }
+        }
+
+        if (mutated) {
+          const patchById = new Map(mutated.map((el) => [el.id, el]));
+          const fullNext = api
+            .getSceneElementsIncludingDeleted()
+            .map((el) => patchById.get(el.id) || el);
           queueMicrotask(() => {
-            api.updateScene({ elements: stamped });
+            api.updateScene({ elements: fullNext });
           });
         }
       }
 
-      const hash = hashElements(elements);
-      const elementsChanged = hash !== versionHashRef.current;
       versionHashRef.current = hash;
 
       const hasNewFiles = Object.keys(files).some(
@@ -802,6 +979,157 @@ function BoardCanvas({ id }) {
     }
   };
 
+  // Persist sidebar state, sync Excalidraw viewport on toggle, and support Ctrl/Cmd+\ shortcut
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_OPEN_KEY, sidebarOpen ? "1" : "0");
+    } catch {}
+    const id1 = requestAnimationFrame(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    const id2 = setTimeout(() => {
+      window.dispatchEvent(new Event("resize"));
+    }, 180);
+    return () => {
+      cancelAnimationFrame(id1);
+      clearTimeout(id2);
+    };
+  }, [sidebarOpen]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_TAB_KEY, sidebarTab);
+    } catch {}
+  }, [sidebarTab]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "\\") {
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Track whether Excalidraw's native left properties panel is currently mounted
+  useEffect(() => {
+    const check = () => {
+      const has = Boolean(document.querySelector(".App-menu__left .panelColumn"));
+      setHasPropsPanel((prev) => (prev === has ? prev : has));
+    };
+    check();
+    const obs = new MutationObserver(check);
+    obs.observe(document.body, { childList: true, subtree: true });
+    return () => obs.disconnect();
+  }, []);
+
+  const handleToggleNotePin = useCallback(() => {
+    if (!api || readOnlyRef.current) return;
+    const all = api.getSceneElementsIncludingDeleted();
+    let changed = false;
+    const next = all.map((el) => {
+      if (!el || el.isDeleted || !el.customData?.isNoteAnchor) return el;
+      changed = true;
+      const nextPinned = !el.customData.pinned;
+      return {
+        ...el,
+        version: (el.version || 0) + 1,
+        versionNonce: Math.floor(Math.random() * 2147483647),
+        updated: Date.now(),
+        customData: {
+          ...el.customData,
+          pinned: nextPinned,
+          ...(nextPinned ? { pinnedX: el.x, pinnedY: el.y } : {}),
+        },
+      };
+    });
+    if (changed) {
+      api.updateScene({ elements: next });
+    }
+  }, [api]);
+
+  const handleFocusNoteAnchor = useCallback(() => {
+    if (!api) return;
+    const note = api
+      .getSceneElements()
+      .find((el) => el && !el.isDeleted && el.customData?.isNoteAnchor);
+    if (!note) return;
+    api.updateScene({
+      appState: { selectedElementIds: { [note.id]: true } },
+    });
+    api.scrollToContent(note, {
+      fitToViewport: false,
+      animate: true,
+      duration: 260,
+    });
+  }, [api]);
+
+  const handleCreateNoteAnchor = useCallback(() => {
+    if (!api || readOnlyRef.current) return;
+    const appState = api.getAppState();
+    const zoom = appState?.zoom?.value || 1;
+    const x = Math.round(-(appState?.scrollX || 0) + 72 / zoom);
+    const y = Math.round(-(appState?.scrollY || 0) + 112 / zoom);
+    const spec = createDefaultNoteAnchorSpec({
+      id: `note_${newId()}`,
+      isZh: langRef.current === "zh-CN",
+      cjkFont: getDefaultCjkFontId(),
+      isDark: appState?.theme === "dark",
+      x,
+      y,
+    });
+    const [restored] = restoreElements([spec], null);
+    if (!restored) return;
+    knownTextIdsRef.current.add(restored.id);
+    api.updateScene({
+      elements: [...api.getSceneElementsIncludingDeleted(), restored],
+      appState: { selectedElementIds: { [restored.id]: true } },
+    });
+  }, [api]);
+
+  const handleSwitchBoard = useCallback(
+    async (nextBoardId) => {
+      await flushSave();
+      navigate(`/board/${nextBoardId}`);
+    },
+    [flushSave, navigate]
+  );
+
+  const handleGoHome = useCallback(async () => {
+    await flushSave();
+    navigate("/");
+  }, [flushSave, navigate]);
+
+  const handleStartEditNoteAnchor = useCallback(() => {
+    if (!api || readOnlyRef.current || !noteAnchorState?.id) return;
+    const note = api
+      .getSceneElements()
+      .find((el) => el && !el.isDeleted && el.id === noteAnchorState.id);
+    if (!note) return;
+    api.updateScene({
+      appState: {
+        selectedElementIds: { [note.id]: true },
+        activeTool: { type: "selection", customType: null, locked: false },
+      },
+    });
+    // Trigger Excalidraw's native Enter-to-edit text flow cleanly
+    requestAnimationFrame(() => {
+      const container = document.querySelector(".excalidraw");
+      container?.focus?.({ preventScroll: true });
+      const ev = new KeyboardEvent("keydown", {
+        key: "Enter",
+        code: "Enter",
+        keyCode: 13,
+        which: 13,
+        bubbles: true,
+        cancelable: true,
+      });
+      (container || document).dispatchEvent(ev);
+    });
+  }, [api, noteAnchorState?.id]);
+
   const isZh = langCode === "zh-CN";
   const libraryReturnUrl =
     typeof window !== "undefined"
@@ -809,18 +1137,94 @@ function BoardCanvas({ id }) {
       : undefined;
 
   return (
-    <div className="board">
-      {(readOnly || deleted) && (
-        <div className={`banner ${deleted ? "danger" : ""}`}>
-          {deleted
-            ? isZh
-              ? "此画板已在其他标签页中被删除，当前修改不会再保存。"
-              : "This board was deleted in another tab; edits will not be saved."
-            : isZh
-              ? "此画板已在另一个标签页中打开，本页为只读（会自动同步显示）。关闭另一个标签页后刷新即可编辑。"
-              : "This board is open in another tab (read-only live mirror). Close the other tab and refresh to edit."}
-        </div>
-      )}
+    <div
+      className={`board ${sidebarOpen ? "has-sidebar-open" : ""} ${
+        isDark ? "is-dark" : ""
+      }`}
+      data-sidebar-tab={sidebarOpen ? sidebarTab : "closed"}
+    >
+      <BoardSidebar
+        open={sidebarOpen}
+        onToggleOpen={() => setSidebarOpen((v) => !v)}
+        activeTab={sidebarTab}
+        onTabChange={setSidebarTab}
+        boardId={id}
+        boardTitle={title}
+        isDark={isDark}
+        isZh={isZh}
+        readOnly={readOnly}
+        api={api}
+        outlineItems={outlineItems}
+        hasPropsPanel={hasPropsPanel}
+        noteAnchor={noteAnchorState}
+        onToggleNotePin={handleToggleNotePin}
+        onFocusNoteAnchor={handleFocusNoteAnchor}
+        onCreateNoteAnchor={handleCreateNoteAnchor}
+        nativeMd={nativeMd}
+        onToggleNativeMd={handleToggleNativeMd}
+        onSwitchBoard={handleSwitchBoard}
+        onGoHome={handleGoHome}
+      />
+
+      <div className="board-canvas-stage">
+        {(readOnly || deleted) && (
+          <div className={`banner ${deleted ? "danger" : ""}`}>
+            {deleted
+              ? isZh
+                ? "此画板已在其他标签页中被删除，当前修改不会再保存。"
+                : "This board was deleted in another tab; edits will not be saved."
+              : isZh
+                ? "此画板已在另一个标签页中打开，本页为只读（会自动同步显示）。关闭另一个标签页后刷新即可编辑。"
+                : "This board is open in another tab (read-only live mirror). Close the other tab and refresh to edit."}
+          </div>
+        )}
+
+        {noteAnchorState?.selected && !readOnly && (
+          <div
+            className={`note-anchor-bar ${isDark ? "is-dark" : ""}`}
+            style={{
+              left: `${Math.max(16, noteAnchorState.left)}px`,
+              top: `${Math.max(70, noteAnchorState.top - 40)}px`,
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <span className="note-anchor-label">
+              {noteAnchorState.pinned
+                ? isZh
+                  ? "📌 位置已固定（可拖动页面）"
+                  : "📌 Position pinned (pan canvas freely)"
+                : isZh
+                  ? "笔记区（可自由拖动）"
+                  : "Note box (movable)"}
+            </span>
+            <button
+              type="button"
+              className="note-anchor-btn is-primary"
+              onClick={handleStartEditNoteAnchor}
+            >
+              {noteAnchorState.isPlaceholder
+                ? isZh
+                  ? "开始输入"
+                  : "Start typing"
+                : isZh
+                  ? "编辑"
+                  : "Edit"}
+            </button>
+            <button
+              type="button"
+              className="note-anchor-btn"
+              onClick={handleToggleNotePin}
+            >
+              {noteAnchorState.pinned
+                ? isZh
+                  ? "解除固定"
+                  : "Unpin"
+                : isZh
+                  ? "固定位置"
+                  : "Pin"}
+            </button>
+          </div>
+        )}
 
       <Excalidraw
         excalidrawAPI={setApi}
@@ -834,31 +1238,33 @@ function BoardCanvas({ id }) {
         UIOptions={{ canvasActions: { toggleTheme: true } }}
         renderTopRightUI={() => (
           <div className="board-topbar-island">
-            <button
-              type="button"
-              className="topbar-btn icon-only"
-              title={isZh ? "返回画板列表" : "Back to boards"}
-              aria-label={isZh ? "返回画板列表" : "Back to boards"}
-              onClick={() => {
-                flushSave();
-                navigate("/");
-              }}
-            >
-              <svg
-                width="15"
-                height="15"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
+            {!sidebarOpen && (
+              <button
+                type="button"
+                className="topbar-btn icon-only"
+                title={isZh ? "返回画板列表" : "Back to boards"}
+                aria-label={isZh ? "返回画板列表" : "Back to boards"}
+                onClick={() => {
+                  flushSave();
+                  navigate("/");
+                }}
               >
-                <path d="M19 12H5" />
-                <path d="m12 19-7-7 7-7" />
-              </svg>
-            </button>
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M19 12H5" />
+                  <path d="m12 19-7-7 7-7" />
+                </svg>
+              </button>
+            )}
 
             <input
               className="topbar-title-input"
@@ -1050,6 +1456,7 @@ function BoardCanvas({ id }) {
           <MainMenu.DefaultItems.Help />
         </MainMenu>
       </Excalidraw>
+      </div>
 
       <TextStylePanel
         api={api}

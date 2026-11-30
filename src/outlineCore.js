@@ -1,0 +1,257 @@
+/**
+ * Pure helpers for:
+ *  1. Extracting a live canvas Outline (Markdown H1-H3 headings, Excalidraw Frames, Interactive Tables)
+ *  2. Creating & pinning the OneNote-style default native note box
+ */
+
+export const NOTE_PLACEHOLDER_ZH =
+  "双击此处开始输入笔记（支持 # 标题、列表、表格）…";
+export const NOTE_PLACEHOLDER_EN =
+  "Double-click to start typing notes (# headings, lists, tables)…";
+
+export const NOTE_ANCHOR_X = 72;
+export const NOTE_ANCHOR_Y = 112;
+export const NOTE_PLACEHOLDER_COLOR_LIGHT = "#8a8a9c";
+export const NOTE_PLACEHOLDER_COLOR_DARK = "#8b8ba0";
+
+export function stripInlineMarkdown(raw) {
+  let s = String(raw ?? "");
+  s = s
+    .replace(/\{(c|color):(?:[a-zA-Z]+|#[0-9a-fA-F]{3,8})\}/g, "")
+    .replace(/\{\/(c|color)\}/g, "")
+    .replace(/\{(bg|hl):(?:[a-zA-Z]+|#[0-9a-fA-F]{3,8})\}/g, "")
+    .replace(/\{\/(bg|hl)\}/g, "")
+    .replace(/==([^=\n]+)==/g, "$1")
+    .replace(/\*\*\*([^*\n]+)\*\*\*/g, "$1")
+    .replace(/\*\*([^*\n]+)\*\*\*/g, "$1")
+    .replace(/\*\*([^*\n]+)\*\*/g, "$1")
+    .replace(/~~([^~\n]+)~~/g, "$1")
+    .replace(/`([^`\n]+)`/g, "$1")
+    .replace(/(^|[^\w*])\*([^\s*][^*\n]*?[^\s*]|[^\s*])\*(?!\*)/g, "$1$2");
+  return s.trim();
+}
+
+function summarizeTableElement(el, isZh) {
+  const tbl = el?.customData?.table;
+  const rows = Array.isArray(tbl?.rows) ? tbl.rows : [];
+  const colCount = Array.isArray(tbl?.colWidths)
+    ? tbl.colWidths.length
+    : rows[0]?.length || 0;
+  const rowCount = rows.length;
+
+  const titles = [];
+  if (rows[0]) {
+    for (const cell of rows[0]) {
+      if (cell?.mergedInto) continue;
+      const txt = stripInlineMarkdown(
+        typeof cell === "string" ? cell : cell?.text || ""
+      )
+        .split("\n")[0]
+        ?.trim();
+      if (txt) {
+        titles.push(txt);
+        if (titles.length >= 3) break;
+      }
+    }
+  }
+  const dim = rowCount && colCount ? `${rowCount}×${colCount}` : "";
+  if (titles.length > 0) {
+    return {
+      text: titles.join(" · "),
+      meta: dim,
+    };
+  }
+  return {
+    text: isZh ? "交互表格" : "Interactive table",
+    meta: dim,
+  };
+}
+
+function sortByReadingOrder(a, b) {
+  const dy = (a.y || 0) - (b.y || 0);
+  if (Math.abs(dy) > 24) return dy;
+  return (a.x || 0) - (b.x || 0);
+}
+
+/**
+ * Extract structured Outline entries from Excalidraw scene elements:
+ *  - Excalidraw Frames (frame / magicframe)
+ *  - Markdown Headings (H1 / H2 / H3) inside native text elements
+ *  - Interactive TableCards
+ *
+ * Elements inside a Frame are nested beneath that Frame in reading order.
+ */
+export function extractBoardOutline(elements, { isZh = true } = {}) {
+  const live = (Array.isArray(elements) ? elements : []).filter(
+    (el) => el && !el.isDeleted
+  );
+
+  const frameMap = new Map();
+  const topNodes = [];
+  const childrenByFrame = new Map();
+
+  for (const el of live) {
+    if (el.type === "frame" || el.type === "magicframe") {
+      const node = {
+        id: `${el.id}:frame`,
+        elementId: el.id,
+        kind: "frame",
+        level: 0,
+        depth: 0,
+        text: (el.name || "").trim() || (isZh ? "未命名画框" : "Untitled Frame"),
+        meta: "",
+        x: el.x || 0,
+        y: el.y || 0,
+        frameId: null,
+      };
+      frameMap.set(el.id, node);
+      topNodes.push(node);
+      childrenByFrame.set(el.id, []);
+    }
+  }
+
+  const pushNode = (node) => {
+    if (node.frameId && childrenByFrame.has(node.frameId)) {
+      childrenByFrame.get(node.frameId).push(node);
+    } else {
+      topNodes.push(node);
+    }
+  };
+
+  for (const el of live) {
+    if (el.type === "text") {
+      if (el.customData?.isPlaceholder) continue;
+      const raw = String(el.originalText ?? el.text ?? "").replace(/\r\n?/g, "\n");
+      if (!raw.trim()) continue;
+      const lines = raw.split("\n");
+      const lineStep = (el.fontSize || 20) * (el.lineHeight || 1.25);
+      let inCodeFence = false;
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        if (/^\s*```/.test(line)) {
+          inCodeFence = !inCodeFence;
+          continue;
+        }
+        if (inCodeFence) continue;
+        const m = line.match(/^(#{1,3})\s+(.+)$/);
+        if (!m) continue;
+        const level = m[1].length;
+        const label = stripInlineMarkdown(m[2]);
+        if (!label) continue;
+        pushNode({
+          id: `${el.id}:L${i}`,
+          elementId: el.id,
+          kind: `h${level}`,
+          level,
+          depth: level - 1,
+          text: label,
+          meta: `H${level}`,
+          x: el.x || 0,
+          y: (el.y || 0) + i * lineStep,
+          frameId: el.frameId || null,
+          lineIndex: i,
+        });
+      }
+      continue;
+    }
+
+    if (el.customData?.type === "table" || el.link?.startsWith("table://")) {
+      const { text, meta } = summarizeTableElement(el, isZh);
+      pushNode({
+        id: `${el.id}:table`,
+        elementId: el.id,
+        kind: "table",
+        level: 2,
+        depth: 0,
+        text,
+        meta,
+        x: el.x || 0,
+        y: el.y || 0,
+        frameId: el.frameId || null,
+      });
+    }
+  }
+
+  topNodes.sort(sortByReadingOrder);
+
+  const flat = [];
+  for (const node of topNodes) {
+    flat.push(node);
+    if (node.kind === "frame") {
+      const kids = childrenByFrame.get(node.elementId) || [];
+      kids.sort(sortByReadingOrder);
+      for (const child of kids) {
+        flat.push({
+          ...child,
+          depth: child.kind === "table" ? 1 : Math.min(3, child.level),
+        });
+      }
+    }
+  }
+
+  return flat;
+}
+
+export function createDefaultNoteAnchorSpec({
+  id,
+  isZh = true,
+  cjkFont = "lxgw-wenkai",
+  isDark = false,
+  x = NOTE_ANCHOR_X,
+  y = NOTE_ANCHOR_Y,
+} = {}) {
+  const placeholder = isZh ? NOTE_PLACEHOLDER_ZH : NOTE_PLACEHOLDER_EN;
+  return {
+    type: "text",
+    id: id || `note_${Date.now().toString(36)}`,
+    x,
+    y,
+    width: 560,
+    height: 30,
+    text: placeholder,
+    originalText: placeholder,
+    fontSize: 20,
+    fontFamily: 5,
+    textAlign: "left",
+    verticalAlign: "top",
+    strokeColor: isDark ? NOTE_PLACEHOLDER_COLOR_DARK : NOTE_PLACEHOLDER_COLOR_LIGHT,
+    lineHeight: 1.3,
+    autoResize: true,
+    customData: {
+      isNoteAnchor: true,
+      isPlaceholder: true,
+      pinned: true,
+      pinnedX: x,
+      pinnedY: y,
+      cjkFont,
+    },
+  };
+}
+
+/**
+ * Keeps elements with `customData.pinned === true` anchored at `(pinnedX, pinnedY)`
+ * so accidental canvas drags won't displace the starting note box, while infinite
+ * canvas panning/zooming (which updates scrollX/scrollY) stays completely free.
+ */
+export function enforcePinnedPositions(elements) {
+  if (!Array.isArray(elements) || elements.length === 0) {
+    return { changed: false, elements };
+  }
+  let changed = false;
+  const next = elements.map((el) => {
+    if (!el || el.isDeleted || !el.customData?.pinned) return el;
+    const px = el.customData.pinnedX;
+    const py = el.customData.pinnedY;
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return el;
+    if (Math.abs((el.x || 0) - px) <= 0.5 && Math.abs((el.y || 0) - py) <= 0.5) {
+      return el;
+    }
+    changed = true;
+    return {
+      ...el,
+      x: px,
+      y: py,
+    };
+  });
+  return { changed, elements: changed ? next : elements };
+}

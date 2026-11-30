@@ -115,6 +115,7 @@ export default function LiveMarkdownEditor({
   const taRef = useRef(null);
   const hydratedTaRef = useRef(null);
   const suppressEnterUntilRef = useRef(0);
+  const placeholderTextRef = useRef(null);
   const onFormatsChangeRef = useRef(onFormatsChange);
   onFormatsChangeRef.current = onFormatsChange;
   const isZhRef = useRef(isZh);
@@ -204,6 +205,7 @@ export default function LiveMarkdownEditor({
     const editingEl = getEditingElement(apiRef.current);
     const isBound = Boolean(editingEl?.containerId);
     const st = ta.style;
+    const isPlaceholderInk = Boolean(editingEl?.customData?.isPlaceholder);
     return {
       left: st.left || "0px",
       top: st.top || "0px",
@@ -213,7 +215,7 @@ export default function LiveMarkdownEditor({
       fontSize: st.fontSize || "20px",
       lineHeight: st.lineHeight || "1.25",
       textAlign: st.textAlign || "left",
-      color: st.color || "#1e1e1e",
+      color: isPlaceholderInk ? "#1e1e1e" : st.color || "#1e1e1e",
       opacity: st.opacity || "1",
       filter: st.filter || "var(--theme-filter)",
       minWidth: st.width || "24px",
@@ -232,6 +234,16 @@ export default function LiveMarkdownEditor({
       return ta?.value ?? "";
     }
     const md = domToMarkdown(editor);
+    if (placeholderTextRef.current !== null) {
+      if (md.trim().length === 0) {
+        if (ta.value !== placeholderTextRef.current) {
+          ta.value = placeholderTextRef.current;
+          ta.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        return "";
+      }
+      placeholderTextRef.current = null;
+    }
     if (ta.value !== md) {
       ta.value = md;
       ta.dispatchEvent(new Event("input", { bubbles: true }));
@@ -288,7 +300,10 @@ export default function LiveMarkdownEditor({
     if (editor && hydratedTaRef.current !== taEl) {
       // Suppress any residual keypress/beforeinput from pressing Enter on a selected text box to open edit mode
       suppressEnterUntilRef.current = performance.now() + 140;
-      const initialText = taEl.value ?? editingEl?.originalText ?? editingEl?.text ?? "";
+      const isPlaceholderNote = Boolean(editingEl?.customData?.isPlaceholder);
+      const rawInitial = taEl.value ?? editingEl?.originalText ?? editingEl?.text ?? "";
+      placeholderTextRef.current = isPlaceholderNote ? rawInitial : null;
+      const initialText = isPlaceholderNote ? "" : rawInitial;
       editor.innerHTML = markdownToHtml(initialText, {
         tableOuterBorder: tableOuterBorderRef.current,
         isZh: isZhRef.current,
@@ -369,7 +384,7 @@ export default function LiveMarkdownEditor({
 
       if (
         target.closest(
-          ".App-menu__left, .App-mobile-menu, .properties-content, .properties-trigger, .md-cjk-popover, .zoom-actions, .undo-redo-buttons"
+          ".App-menu__left, .App-mobile-menu, .properties-content, .properties-trigger, .md-cjk-popover, .md-panel-popover, .board-sidebar, .note-anchor-bar, .zoom-actions, .undo-redo-buttons"
         )
       ) {
         return;
