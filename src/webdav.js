@@ -37,6 +37,7 @@ export const DEFAULT_WEBDAV_CONFIG = {
   folder: "excalidraw",
   useProxy: true,
   autoSync: true,
+  useTitleFilename: false,
 };
 
 export function getWebDAVConfig() {

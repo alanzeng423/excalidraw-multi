@@ -7,6 +7,7 @@ import {
   listFolders,
 } from "./storage";
 import { scheduleAutoSync } from "./webdav";
+import { ENGLISH_FONT_FAMILIES, getCjkFontById } from "./cjkFonts";
 
 function formatDefaultBoardTitle() {
   const d = new Date();
@@ -21,6 +22,7 @@ export default function BoardSidebar({
   onTabChange,
   boardId,
   boardTitle,
+  boardSlug,
   isDark,
   isZh,
   readOnly,
@@ -33,6 +35,9 @@ export default function BoardSidebar({
   onCreateNoteAnchor,
   nativeMd,
   onToggleNativeMd,
+  defaultFonts,
+  onOpenFontSettings,
+  onOpenSlugSettings,
   onSwitchBoard,
   onGoHome,
 }) {
@@ -59,7 +64,7 @@ export default function BoardSidebar({
       channel?.removeEventListener("message", onMsg);
       window.removeEventListener("focus", onMsg);
     };
-  }, [loadDirectory, boardId, boardTitle]);
+  }, [loadDirectory, boardId, boardTitle, boardSlug]);
 
   const folderMap = useMemo(() => {
     const m = new Map();
@@ -225,7 +230,7 @@ export default function BoardSidebar({
                   style={{ paddingLeft: `${24 + depth * 12}px` }}
                   title={b.title}
                   onClick={() => {
-                    if (b.id !== boardId) onSwitchBoard(b.id);
+                    if (b.id !== boardId) onSwitchBoard(b);
                   }}
                 >
                   <svg
@@ -457,7 +462,7 @@ export default function BoardSidebar({
                       type="button"
                       className={`bsb-board-row ${b.id === boardId ? "active" : ""}`}
                       onClick={() => {
-                        if (b.id !== boardId) onSwitchBoard(b.id);
+                        if (b.id !== boardId) onSwitchBoard(b);
                       }}
                     >
                       <svg className="bsb-board-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -504,7 +509,7 @@ export default function BoardSidebar({
                         className={`bsb-board-row ${b.id === boardId ? "active" : ""}`}
                         title={b.title}
                         onClick={() => {
-                          if (b.id !== boardId) onSwitchBoard(b.id);
+                          if (b.id !== boardId) onSwitchBoard(b);
                         }}
                       >
                         <svg className="bsb-board-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -632,6 +637,38 @@ export default function BoardSidebar({
                       {nativeMd ? (isZh ? "已开启" : "ON") : isZh ? "已关闭" : "OFF"}
                     </span>
                   </button>
+
+                  {onOpenFontSettings && (
+                    <button
+                      type="button"
+                      className="bsb-pref-row"
+                      onClick={onOpenFontSettings}
+                    >
+                      <span>{isZh ? "默认字体" : "Default fonts"}</span>
+                      <span className="bsb-pref-pill bsb-pref-truncate">
+                        {(() => {
+                          const cjk = getCjkFontById(defaultFonts?.cjkFontId);
+                          const latin =
+                            ENGLISH_FONT_FAMILIES[defaultFonts?.latinFontFamily] ||
+                            "Excalifont";
+                          return `${isZh ? cjk.shortZh : cjk.shortEn} · ${latin}`;
+                        })()}
+                      </span>
+                    </button>
+                  )}
+
+                  {onOpenSlugSettings && (
+                    <button
+                      type="button"
+                      className={`bsb-pref-row ${boardSlug ? "is-on" : ""}`}
+                      onClick={onOpenSlugSettings}
+                    >
+                      <span>{isZh ? "自定义链接" : "Custom slug"}</span>
+                      <span className="bsb-pref-pill bsb-pref-truncate">
+                        {boardSlug ? `/${boardSlug}` : isZh ? "未设置" : "Set…"}
+                      </span>
+                    </button>
+                  )}
 
                   {noteAnchor ? (
                     <button

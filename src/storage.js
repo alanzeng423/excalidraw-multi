@@ -1,4 +1,5 @@
 import { createStore, delMany, get, getMany, keys, set } from "idb-keyval";
+import { findBoardByRef, isSlugTaken, normalizeBoardSlug } from "./slugCore";
 
 const store = createStore("excalidraw-multi", "kv");
 
@@ -271,6 +272,62 @@ export async function deleteBoards(ids) {
 }
 
 export const getBoardMeta = (id) => get(metaKey(id), store);
+
+export async function resolveBoardByRef(ref) {
+  if (!ref) return null;
+  const direct = await get(metaKey(ref), store);
+  if (direct) return direct;
+  const boards = await listBoards();
+  return findBoardByRef(boards, ref);
+}
+
+export async function updateBoardSlug(id, rawSlug) {
+  const norm = normalizeBoardSlug(rawSlug);
+  if (!norm.valid) {
+    return { ok: false, error: norm.error || "invalid" };
+  }
+  const boards = await listBoards();
+  if (norm.slug && isSlugTaken(boards, norm.slug, id)) {
+    return { ok: false, error: "taken" };
+  }
+
+  return store(
+    "readwrite",
+    (objectStore) =>
+      new Promise((resolve, reject) => {
+        const req = objectStore.get(metaKey(id));
+        req.onsuccess = () => {
+          if (!req.result) return resolve({ ok: false, error: "not_found" });
+          const now = Date.now();
+          const contentUpdatedAt =
+            req.result.contentUpdatedAt ??
+            req.result.updatedAt ??
+            req.result.createdAt ??
+            now;
+          const titleUpdatedAt =
+            req.result.titleUpdatedAt ??
+            req.result.updatedAt ??
+            req.result.createdAt ??
+            now;
+          const next = {
+            ...req.result,
+            contentUpdatedAt,
+            titleUpdatedAt,
+            slugUpdatedAt: now,
+          };
+          if (norm.slug) {
+            next.slug = norm.slug;
+          } else {
+            delete next.slug;
+          }
+          objectStore.put(next, metaKey(id));
+          resolve({ ok: true, slug: norm.slug, meta: next });
+          notify("list", id);
+        };
+        req.onerror = () => reject(req.error);
+      })
+  );
+}
 
 export async function createBoard(title = "Untitled", id = newId(), folderId = null) {
   const now = Date.now();

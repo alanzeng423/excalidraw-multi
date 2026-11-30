@@ -17,10 +17,14 @@ import {
   loadLibraryData,
   newId,
   renameBoard,
+  resolveBoardByRef,
   saveBoard,
   saveLibraryData,
   stripAppState,
+  updateBoardSlug,
 } from "./storage";
+import { getBoardPath, safeDecodeRef } from "./slugCore";
+import SlugModal from "./SlugModal";
 import { scheduleAutoSync } from "./webdav";
 import { createShareLink } from "./share";
 import { DEFAULT_MARKDOWN, MARKDOWN_LINK } from "./markdown";
@@ -29,12 +33,16 @@ import { TABLE_LINK, createDefaultTable } from "./tableData";
 import TableCard from "./TableCard";
 import TextStylePanel from "./TextStylePanel";
 import {
+  ensureCjkFontLoaded,
   getDefaultCjkFontId,
+  getDefaultLatinFontFamily,
   getElementFontFamilyStr,
   markLegacyTextIds,
   onCjkFontLoaded,
+  onDefaultFontsChange,
   preloadSceneCjkFonts,
 } from "./cjkFonts";
+import FontSettingsModal from "./FontSettingsModal";
 import {
   getNativeMarkdownEnabled,
   measureNativeTextBox,
@@ -101,14 +109,39 @@ const SHARE_TTL_OPTIONS = [
 const SAVE_DEBOUNCE_MS = 600;
 
 export default function Board() {
-  const { id } = useParams();
-  return <BoardCanvas key={id} id={id} />;
+  const { id: boardRef } = useParams();
+  const [resolved, setResolved] = useState({ ref: null, id: null });
+
+  useEffect(() => {
+    let cancelled = false;
+    const rawRef = boardRef || "";
+    (async () => {
+      const found = await resolveBoardByRef(rawRef);
+      if (cancelled) return;
+      const targetId = found ? found.id : safeDecodeRef(rawRef) || newId();
+      setResolved((prev) =>
+        prev.id === targetId && prev.ref === rawRef
+          ? prev
+          : { ref: rawRef, id: targetId }
+      );
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [boardRef]);
+
+  if (!resolved.id) {
+    return <div className="board" />;
+  }
+  return <BoardCanvas key={resolved.id} id={resolved.id} />;
 }
 
 function BoardCanvas({ id }) {
   const navigate = useNavigate();
   const [api, setApi] = useState(null);
   const [title, setTitle] = useState("");
+  const [slug, setSlug] = useState("");
+  const [slugModalOpen, setSlugModalOpen] = useState(false);
   const [status, setStatus] = useState("");
   const [readOnly, setReadOnly] = useState(false);
   const [deleted, setDeleted] = useState(false);
@@ -128,6 +161,15 @@ function BoardCanvas({ id }) {
   const [outlineItems, setOutlineItems] = useState([]);
   const [hasPropsPanel, setHasPropsPanel] = useState(false);
   const [noteAnchorState, setNoteAnchorState] = useState(null); // { id, pinned, isPlaceholder, selected, left, top }
+  const [fontModalOpen, setFontModalOpen] = useState(false);
+  const [defaultFonts, setDefaultFonts] = useState(() => ({
+    cjkFontId: getDefaultCjkFontId(),
+    latinFontFamily: getDefaultLatinFontFamily(),
+  }));
+
+  useEffect(() => {
+    return onDefaultFontsChange(setDefaultFonts);
+  }, []);
 
   const agentModeRef = useRef(agentConfig.mode);
   agentModeRef.current = agentConfig.mode;
@@ -277,8 +319,11 @@ function BoardCanvas({ id }) {
       (async () => {
         const meta = await ensureBoard(id);
         setTitle(meta.title);
+        setSlug(meta.slug || "");
         document.title = `${meta.title} · Excalidraw`;
         const { scene, files } = await loadBoard(id);
+        const defaultLatin = getDefaultLatinFontFamily();
+        const defaultCjk = getDefaultCjkFontId();
         let initialElements = scene?.elements || [];
         const hasLiveElements = initialElements.some((el) => el && !el.isDeleted);
         let seededNote = false;
@@ -287,7 +332,8 @@ function BoardCanvas({ id }) {
           const spec = createDefaultNoteAnchorSpec({
             id: `note_${newId()}`,
             isZh: isZhNow,
-            cjkFont: getDefaultCjkFontId(),
+            cjkFont: defaultCjk,
+            fontFamily: scene?.appState?.currentItemFontFamily ?? defaultLatin,
             isDark: scene?.appState?.theme === "dark",
           });
           const [restoredNote] = restoreElements([spec], null);
@@ -326,6 +372,8 @@ function BoardCanvas({ id }) {
           elements: initialElements,
           appState: {
             ...(scene?.appState || {}),
+            currentItemFontFamily:
+              scene?.appState?.currentItemFontFamily ?? defaultLatin,
             ...(seededNote ? { scrollX: 0, scrollY: 0 } : {}),
             collaborators: new Map(),
           },
@@ -588,6 +636,7 @@ function BoardCanvas({ id }) {
         const meta = await getBoardMeta(id);
         if (meta) {
           setTitle(meta.title);
+          setSlug(meta.slug || "");
           document.title = `${meta.title} · Excalidraw`;
         }
       }
@@ -774,7 +823,7 @@ function BoardCanvas({ id }) {
           strokeWidth: 1.5,
           roughness: 1,
           roundness: null,
-          fontFamily: appState.currentItemFontFamily || 5,
+          fontFamily: appState.currentItemFontFamily || getDefaultLatinFontFamily(),
           customData: {
             type: "table",
             cjkFont: getDefaultCjkFontId(),
@@ -1076,6 +1125,7 @@ function BoardCanvas({ id }) {
       id: `note_${newId()}`,
       isZh: langRef.current === "zh-CN",
       cjkFont: getDefaultCjkFontId(),
+      fontFamily: appState?.currentItemFontFamily || getDefaultLatinFontFamily(),
       isDark: appState?.theme === "dark",
       x,
       y,
@@ -1089,12 +1139,64 @@ function BoardCanvas({ id }) {
     });
   }, [api]);
 
+  const handleDefaultFontApplied = useCallback(
+    ({ cjkFontId, latinFontFamily }) => {
+      if (!api || readOnlyRef.current) return;
+      const all = api.getSceneElementsIncludingDeleted();
+      let noteUpdated = false;
+      const nextElements = all.map((el) => {
+        if (!el || el.isDeleted || !el.customData?.isNoteAnchor || !el.customData?.isPlaceholder) {
+          return el;
+        }
+        noteUpdated = true;
+        const updatedEl = {
+          ...el,
+          fontFamily: latinFontFamily,
+          customData: { ...(el.customData || {}), cjkFont: cjkFontId },
+        };
+        const measured = measureNativeTextBox(
+          updatedEl.text ?? updatedEl.originalText ?? "",
+          updatedEl.fontSize || 20,
+          getElementFontFamilyStr(updatedEl),
+          updatedEl.lineHeight || 1.3
+        );
+        return {
+          ...updatedEl,
+          width: Math.max(measured.width + 12, 360),
+          height: Math.max(measured.height, 28),
+          version: (el.version || 0) + 1,
+          versionNonce: Math.floor(Math.random() * 2147483647),
+          updated: Date.now(),
+        };
+      });
+      api.updateScene({
+        ...(noteUpdated ? { elements: nextElements } : {}),
+        appState: { currentItemFontFamily: latinFontFamily },
+      });
+      ensureCjkFontLoaded(cjkFontId).then(() => api.refresh?.());
+    },
+    [api]
+  );
+
   const handleSwitchBoard = useCallback(
-    async (nextBoardId) => {
+    async (nextBoardOrId) => {
       await flushSave();
-      navigate(`/board/${nextBoardId}`);
+      navigate(getBoardPath(nextBoardOrId));
     },
     [flushSave, navigate]
+  );
+
+  const handleSaveSlug = useCallback(
+    async (nextSlug) => {
+      const res = await updateBoardSlug(id, nextSlug);
+      if (res?.ok) {
+        setSlug(res.slug || "");
+        navigate(getBoardPath({ id, slug: res.slug || "" }), { replace: true });
+        scheduleAutoSync(2000);
+      }
+      return res;
+    },
+    [id, navigate]
   );
 
   const handleGoHome = useCallback(async () => {
@@ -1150,6 +1252,7 @@ function BoardCanvas({ id }) {
         onTabChange={setSidebarTab}
         boardId={id}
         boardTitle={title}
+        boardSlug={slug}
         isDark={isDark}
         isZh={isZh}
         readOnly={readOnly}
@@ -1162,6 +1265,9 @@ function BoardCanvas({ id }) {
         onCreateNoteAnchor={handleCreateNoteAnchor}
         nativeMd={nativeMd}
         onToggleNativeMd={handleToggleNativeMd}
+        defaultFonts={defaultFonts}
+        onOpenFontSettings={() => setFontModalOpen(true)}
+        onOpenSlugSettings={() => setSlugModalOpen(true)}
         onSwitchBoard={handleSwitchBoard}
         onGoHome={handleGoHome}
       />
@@ -1428,6 +1534,12 @@ function BoardCanvas({ id }) {
               <MainMenu.Item onSelect={handleInsertTableCard}>
                 {isZh ? "插入交互表格 (Alt+T)" : "Insert interactive table (Alt+T)"}
               </MainMenu.Item>
+              <MainMenu.Item onSelect={() => setFontModalOpen(true)}>
+                {isZh ? "默认字体设置…" : "Default font settings…"}
+              </MainMenu.Item>
+              <MainMenu.Item onSelect={() => setSlugModalOpen(true)}>
+                {isZh ? "自定义画板链接 (Slug)…" : "Custom board URL (Slug)…"}
+              </MainMenu.Item>
               <MainMenu.Item onSelect={() => setAgentOpen(true)}>
                 {isZh ? "外部 Agent 联动 (MCP)" : "External Agent Control (MCP)"}
               </MainMenu.Item>
@@ -1532,6 +1644,25 @@ function BoardCanvas({ id }) {
           langCode={langCode}
           dark={api?.getAppState()?.theme === "dark"}
           onClose={() => setShareOpen(false)}
+        />
+      )}
+
+      {fontModalOpen && (
+        <FontSettingsModal
+          isZh={isZh}
+          isDark={isDark}
+          onClose={() => setFontModalOpen(false)}
+          onApplied={handleDefaultFontApplied}
+        />
+      )}
+
+      {slugModalOpen && (
+        <SlugModal
+          board={{ id, title, slug }}
+          isZh={isZh}
+          isDark={isDark}
+          onSave={handleSaveSlug}
+          onClose={() => setSlugModalOpen(false)}
         />
       )}
 

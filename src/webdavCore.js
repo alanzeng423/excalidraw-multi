@@ -92,15 +92,79 @@ export async function ensureDirectories(config, fetchFn = fetch) {
   }
 }
 
+const WINDOWS_RESERVED_BASES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+export function sanitizeDavFileBase(title, fallbackId = "board") {
+  let base = String(title ?? "")
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, "_")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^\.+/, "")
+    .replace(/\.+$/, "")
+    .trim();
+
+  if (base.length > 80) {
+    base = base.slice(0, 80).replace(/\.+$/, "").trim();
+  }
+  if (!base) {
+    base = String(fallbackId || "board");
+  }
+  if (WINDOWS_RESERVED_BASES.test(base)) {
+    base = `${base}_${String(fallbackId || "board").slice(0, 6)}`;
+  }
+  return base;
+}
+
+export function resolveRemoteBoardFileName(
+  title,
+  id,
+  usedLowerNames,
+  useTitleFilename = false
+) {
+  const safeId = String(id || "board");
+  const defaultName = `${safeId}.excalidraw`;
+  if (!useTitleFilename) {
+    usedLowerNames?.add(defaultName.toLowerCase());
+    return defaultName;
+  }
+
+  const base = sanitizeDavFileBase(title, safeId);
+  const candidates = [
+    `${base}.excalidraw`,
+    `${base}-${safeId.slice(0, 6)}.excalidraw`,
+    `${base}-${safeId}.excalidraw`,
+  ];
+
+  for (const cand of candidates) {
+    const key = cand.toLowerCase();
+    if (!usedLowerNames || !usedLowerNames.has(key)) {
+      usedLowerNames?.add(key);
+      return cand;
+    }
+  }
+
+  let seq = 2;
+  while (true) {
+    const cand = `${base}-${safeId}-${seq}.excalidraw`;
+    const key = cand.toLowerCase();
+    if (!usedLowerNames.has(key)) {
+      usedLowerNames.add(key);
+      return cand;
+    }
+    seq += 1;
+  }
+}
+
 export function getRemotePaths(config) {
   const base = normalizeBaseUrl(config.url);
   const folderSegs = cleanFolderSegments(config.folder);
   const indexUrl = joinUrl(base, ...folderSegs, "index.json");
   const foldersUrl = joinUrl(base, ...folderSegs, "folders.json");
   const libraryUrl = joinUrl(base, ...folderSegs, "library.excalidrawlib");
-  const boardUrl = (id) =>
-    joinUrl(base, ...folderSegs, "boards", `${id}.excalidraw`);
-  return { indexUrl, foldersUrl, libraryUrl, boardUrl };
+  const boardFileUrl = (fileName) =>
+    joinUrl(base, ...folderSegs, "boards", fileName);
+  const boardUrl = (id) => boardFileUrl(`${id}.excalidraw`);
+  return { indexUrl, foldersUrl, libraryUrl, boardUrl, boardFileUrl };
 }
 
 function getContentTs(entry) {
@@ -113,6 +177,14 @@ function getTitleTs(entry) {
   return Number(entry.titleUpdatedAt ?? entry.updatedAt ?? 0) || 0;
 }
 
+function getSlugTs(entry) {
+  if (!entry) return 0;
+  if (entry.slugUpdatedAt !== undefined && entry.slugUpdatedAt !== null) {
+    return Number(entry.slugUpdatedAt) || 0;
+  }
+  return entry.slug ? Number(entry.updatedAt || 0) || 0 : 0;
+}
+
 function getLocalFolderTs(entry) {
   if (!entry) return 0;
   if (entry.folderUpdatedAt !== undefined && entry.folderUpdatedAt !== null) {
@@ -123,7 +195,9 @@ function getLocalFolderTs(entry) {
 
 export async function runWebDAVSync(config, { fetchFn = fetch, storage, library }) {
   await ensureDirectories(config, fetchFn);
-  const { indexUrl, foldersUrl, libraryUrl, boardUrl } = getRemotePaths(config);
+  const { indexUrl, foldersUrl, libraryUrl, boardUrl, boardFileUrl } =
+    getRemotePaths(config);
+  const useTitleFilename = Boolean(config.useTitleFilename);
 
   // 1a. Fetch remote index.json (preserving unknown top-level keys for forward compat)
   let remoteIndexRaw = {};
@@ -285,7 +359,13 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
   // 3. Field-level two-way LWW merge per board:
   //    - Drawing content (.excalidraw) compares contentUpdatedAt ONLY
   //    - Title compares titleUpdatedAt independently (never uploads stale scene!)
+  //    - Custom slug compares slugUpdatedAt independently
   //    - Folder assignment compares folderUpdatedAt via isolated folders.json
+  //    - Remote filename is resolved deterministically; GETs run before PUTs,
+  //      and stale old files are deleted only after all PUTs succeed and only
+  //      if no live board claims that filename (100% safe on renames & swaps).
+  const livePlans = [];
+
   for (const id of allIds) {
     const localBoard = localMap.get(id) || null;
     const localTomb = tombstoneMap.get(id) || null;
@@ -299,10 +379,12 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
 
     const localContentTs = getContentTs(localBoard);
     const localTitleTs = getTitleTs(localBoard);
+    const localSlugTs = getSlugTs(localBoard);
     const localFolderTs = getLocalFolderTs(localBoard);
 
     const remoteContentTs = remoteDeleted ? 0 : getContentTs(remoteEntry);
     const remoteTitleTs = remoteDeleted ? 0 : getTitleTs(remoteEntry);
+    const remoteSlugTs = remoteDeleted ? 0 : getSlugTs(remoteEntry);
     const remoteFolderTs = remoteFolderEntry
       ? Number(remoteFolderEntry.updatedAt) || 0
       : 0;
@@ -318,9 +400,10 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
 
     if (localDeleted && (!remoteEntry || remoteDeleted || localDeletedAt >= remoteContentTs)) {
       if (remoteEntry && !remoteDeleted) {
+        const remoteFileName = remoteEntry.fileName || `${id}.excalidraw`;
         const delRes = await davFetch(
           config,
-          boardUrl(id),
+          boardFileUrl(remoteFileName),
           { method: "DELETE" },
           fetchFn
         );
@@ -342,7 +425,7 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
       continue;
     }
 
-    // 3b. Live board merge (content, title, folder resolved independently!)
+    // 3b. Live board metadata resolution (content, title, slug, folder independently)
     const hasLiveLocal = Boolean(localBoard);
     const hasLiveRemote = Boolean(remoteEntry && !remoteDeleted);
     if (!hasLiveLocal && !hasLiveRemote) continue;
@@ -363,6 +446,26 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
     } else {
       mergedTitle = localBoard?.title || remoteEntry?.title || "Untitled";
       mergedTitleTs = Math.max(localTitleTs, remoteTitleTs);
+    }
+
+    // Resolve winning custom slug
+    const localSlug = localBoard?.slug || "";
+    const remoteSlug = remoteEntry?.slug || "";
+    let mergedSlug = localSlug;
+    let mergedSlugTs = localSlugTs;
+    let slugFromRemote = false;
+    let slugToRemote = false;
+    if (hasLiveRemote && (!hasLiveLocal || remoteSlugTs > localSlugTs)) {
+      mergedSlug = remoteSlug;
+      mergedSlugTs = remoteSlugTs;
+      slugFromRemote = localSlug !== mergedSlug || (mergedSlugTs > 0 && mergedSlugTs !== localSlugTs);
+    } else if (hasLiveLocal && (!hasLiveRemote || localSlugTs > remoteSlugTs)) {
+      mergedSlug = localSlug;
+      mergedSlugTs = localSlugTs;
+      slugToRemote = Boolean(localSlug || remoteSlug || localSlugTs > 0);
+    } else {
+      mergedSlug = localSlug || remoteSlug || "";
+      mergedSlugTs = Math.max(localSlugTs, remoteSlugTs);
     }
 
     // Resolve winning folder assignment (isolated in folders.json)
@@ -389,30 +492,165 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
       mergedFolderTs = Math.max(localFolderTs, remoteFolderTs);
     }
 
-    // Resolve winning drawing content (.excalidraw file)
-    let pulledScene = null;
-    let pulledFiles = null;
-    let mergedContentTs = Math.max(localContentTs, remoteContentTs);
-
+    let contentAction = "equal";
     if (hasLiveRemote && (!hasLiveLocal || remoteContentTs > localContentTs)) {
-      const res = await davFetch(config, boardUrl(id), { method: "GET" }, fetchFn);
+      contentAction = "pull";
+    } else if (hasLiveLocal && (!hasLiveRemote || localContentTs > remoteContentTs)) {
+      contentAction = "push";
+    }
+
+    const mergedContentTs =
+      contentAction === "pull"
+        ? remoteContentTs
+        : contentAction === "push"
+          ? localContentTs
+          : Math.max(localContentTs, remoteContentTs);
+
+    const createdAt =
+      Math.min(
+        ...[localBoard?.createdAt, remoteEntry?.createdAt].filter(
+          (n) => Number.isFinite(n) && n > 0
+        )
+      ) || mergedContentTs || Date.now();
+
+    const currentRemoteFileName =
+      hasLiveRemote && remoteEntry.fileName
+        ? remoteEntry.fileName
+        : `${id}.excalidraw`;
+
+    livePlans.push({
+      id,
+      localBoard,
+      remoteEntry,
+      hasLiveLocal,
+      hasLiveRemote,
+      mergedTitle,
+      mergedTitleTs,
+      titleFromRemote,
+      titleToRemote,
+      mergedSlug,
+      mergedSlugTs,
+      slugFromRemote,
+      slugToRemote,
+      mergedFolderId,
+      mergedFolderTs,
+      folderFromRemote,
+      folderToRemote,
+      contentAction,
+      mergedContentTs,
+      createdAt,
+      currentRemoteFileName,
+      desiredFileName: currentRemoteFileName,
+      pulledScene: null,
+      pulledFiles: null,
+      uploadPayload: null,
+    });
+  }
+
+  // 3c. Deterministically assign target remote filenames across all live boards
+  livePlans.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+  const usedLowerNames = new Set();
+  for (const plan of livePlans) {
+    if (useTitleFilename) {
+      plan.desiredFileName = resolveRemoteBoardFileName(
+        plan.mergedTitle,
+        plan.id,
+        usedLowerNames,
+        true
+      );
+    } else if (plan.hasLiveRemote && plan.remoteEntry?.fileName) {
+      // Preserve existing titled remote file when this device uses default ID mode
+      plan.desiredFileName = plan.remoteEntry.fileName;
+      usedLowerNames.add(plan.desiredFileName.toLowerCase());
+    } else {
+      plan.desiredFileName = resolveRemoteBoardFileName(
+        plan.mergedTitle,
+        plan.id,
+        usedLowerNames,
+        false
+      );
+    }
+  }
+
+  const fetchRemoteBoardPayload = async (plan) => {
+    let res = await davFetch(
+      config,
+      boardFileUrl(plan.currentRemoteFileName),
+      { method: "GET" },
+      fetchFn
+    );
+    if (
+      res.status === 404 &&
+      plan.currentRemoteFileName !== `${plan.id}.excalidraw`
+    ) {
+      res = await davFetch(config, boardUrl(plan.id), { method: "GET" }, fetchFn);
+    }
+    return res;
+  };
+
+  // 3d. Phase 1 I/O: perform all GETs (pulls & migration reads) BEFORE any PUT
+  for (const plan of livePlans) {
+    const needsRenameMigration =
+      useTitleFilename &&
+      plan.hasLiveRemote &&
+      plan.desiredFileName !== plan.currentRemoteFileName;
+    plan.needsRenameMigration = needsRenameMigration;
+
+    if (plan.contentAction === "pull") {
+      const res = await fetchRemoteBoardPayload(plan);
       if (res.status === 200) {
         const payload = await res.json();
-        pulledScene = {
+        plan.pulledScene = {
           elements: Array.isArray(payload?.elements) ? payload.elements : [],
           appState: storage.stripAppState(payload?.appState || {}),
         };
-        pulledFiles =
+        plan.pulledFiles =
           payload?.files && typeof payload.files === "object"
             ? payload.files
             : {};
-        mergedContentTs = remoteContentTs;
         pulled += 1;
+        if (needsRenameMigration) {
+          plan.uploadPayload = {
+            scene: plan.pulledScene,
+            files: plan.pulledFiles,
+          };
+        }
       } else if (res.status !== 404) {
-        throw new Error(await formatDavError(res, `Download board ${id}`));
+        throw new Error(await formatDavError(res, `Download board ${plan.id}`));
       }
-    } else if (hasLiveLocal && (!hasLiveRemote || localContentTs > remoteContentTs)) {
-      const { scene, files } = await storage.loadBoard(id);
+    } else if (plan.contentAction === "push") {
+      const { scene, files } = await storage.loadBoard(plan.id);
+      plan.uploadPayload = { scene, files };
+    } else if (needsRenameMigration) {
+      const { scene, files } = await storage.loadBoard(plan.id);
+      if (scene) {
+        plan.uploadPayload = { scene, files };
+      } else {
+        const res = await fetchRemoteBoardPayload(plan);
+        if (res.status === 200) {
+          const payload = await res.json();
+          plan.uploadPayload = {
+            scene: {
+              elements: Array.isArray(payload?.elements) ? payload.elements : [],
+              appState: storage.stripAppState(payload?.appState || {}),
+            },
+            files:
+              payload?.files && typeof payload.files === "object"
+                ? payload.files
+                : {},
+          };
+        } else if (res.status !== 404) {
+          throw new Error(await formatDavError(res, `Read board ${plan.id} for rename`));
+        }
+      }
+    }
+  }
+
+  // 3e. Phase 2 I/O: perform all PUTs (uploads & filename migrations)
+  const staleRemoteFiles = new Set();
+  for (const plan of livePlans) {
+    if (plan.uploadPayload) {
+      const { scene, files } = plan.uploadPayload;
       const excalidrawFile = {
         type: "excalidraw",
         version: 2,
@@ -424,7 +662,7 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
       };
       const putRes = await davFetch(
         config,
-        boardUrl(id),
+        boardFileUrl(plan.desiredFileName),
         {
           method: "PUT",
           headers: {
@@ -435,66 +673,117 @@ export async function runWebDAVSync(config, { fetchFn = fetch, storage, library 
         fetchFn
       );
       if (!putRes.ok && putRes.status !== 201 && putRes.status !== 204) {
-        throw new Error(await formatDavError(putRes, `Upload board ${id}`));
+        throw new Error(await formatDavError(putRes, `Upload board ${plan.id}`));
       }
-      mergedContentTs = localContentTs;
-      pushed += 1;
+      if (plan.contentAction === "push") {
+        pushed += 1;
+      }
+      if (
+        plan.hasLiveRemote &&
+        plan.currentRemoteFileName !== plan.desiredFileName
+      ) {
+        staleRemoteFiles.add(plan.currentRemoteFileName);
+      }
       indexDirty = true;
     }
 
     // Build merged board metadata
-    const createdAt =
-      Math.min(
-        ...[localBoard?.createdAt, remoteEntry?.createdAt].filter(
-          (n) => Number.isFinite(n) && n > 0
-        )
-      ) || mergedContentTs || Date.now();
-
     const mergedMeta = {
-      id,
-      title: mergedTitle,
-      ...(mergedFolderId ? { folderId: mergedFolderId } : {}),
-      createdAt,
-      updatedAt: mergedContentTs || createdAt,
-      contentUpdatedAt: mergedContentTs || createdAt,
-      titleUpdatedAt: mergedTitleTs || createdAt,
-      ...(mergedFolderTs > 0 ? { folderUpdatedAt: mergedFolderTs } : {}),
+      id: plan.id,
+      title: plan.mergedTitle,
+      ...(plan.mergedSlug ? { slug: plan.mergedSlug } : {}),
+      ...(plan.mergedSlugTs > 0 ? { slugUpdatedAt: plan.mergedSlugTs } : {}),
+      ...(plan.mergedFolderId ? { folderId: plan.mergedFolderId } : {}),
+      createdAt: plan.createdAt,
+      updatedAt: plan.mergedContentTs || plan.createdAt,
+      contentUpdatedAt: plan.mergedContentTs || plan.createdAt,
+      titleUpdatedAt: plan.mergedTitleTs || plan.createdAt,
+      ...(plan.mergedFolderTs > 0 ? { folderUpdatedAt: plan.mergedFolderTs } : {}),
     };
 
     // Persist locally if scene OR metadata updated from remote
-    if (pulledScene) {
-      await storage.upsertBoardFromRemote(mergedMeta, pulledScene, pulledFiles);
-    } else if (hasLiveLocal && (titleFromRemote || folderFromRemote)) {
+    if (plan.pulledScene) {
+      await storage.upsertBoardFromRemote(
+        mergedMeta,
+        plan.pulledScene,
+        plan.pulledFiles
+      );
+    } else if (
+      plan.hasLiveLocal &&
+      (plan.titleFromRemote || plan.folderFromRemote || plan.slugFromRemote)
+    ) {
       await storage.upsertBoardMetaFromRemote(mergedMeta);
     }
 
-    // Persist index.json entry if content or title pushed to remote
+    // Persist index.json entry if content, title, slug, or filename changed
+    const fileNameChanged =
+      plan.uploadPayload &&
+      (plan.desiredFileName !== (plan.remoteEntry?.fileName || `${plan.id}.excalidraw`));
     if (
-      (hasLiveLocal && (!hasLiveRemote || localContentTs > remoteContentTs)) ||
-      titleToRemote
+      plan.contentAction === "push" ||
+      plan.titleToRemote ||
+      plan.slugToRemote ||
+      plan.needsRenameMigration ||
+      fileNameChanged
     ) {
       const preservedRemote =
-        remoteEntry && !remoteDeleted ? { ...remoteEntry } : {};
+        plan.remoteEntry && !plan.remoteEntry.deletedAt
+          ? { ...plan.remoteEntry }
+          : {};
       delete preservedRemote.deletedAt;
-      nextRemoteBoards[id] = {
+      if (plan.mergedSlug) {
+        preservedRemote.slug = plan.mergedSlug;
+      } else {
+        delete preservedRemote.slug;
+      }
+      if (plan.mergedSlugTs > 0) {
+        preservedRemote.slugUpdatedAt = plan.mergedSlugTs;
+      }
+      if (plan.desiredFileName !== `${plan.id}.excalidraw`) {
+        preservedRemote.fileName = plan.desiredFileName;
+      } else {
+        delete preservedRemote.fileName;
+      }
+      nextRemoteBoards[plan.id] = {
         ...preservedRemote,
-        id,
-        title: mergedTitle,
-        createdAt,
-        updatedAt: mergedContentTs || createdAt,
-        contentUpdatedAt: mergedContentTs || createdAt,
-        titleUpdatedAt: mergedTitleTs || createdAt,
+        id: plan.id,
+        title: plan.mergedTitle,
+        createdAt: plan.createdAt,
+        updatedAt: plan.mergedContentTs || plan.createdAt,
+        contentUpdatedAt: plan.mergedContentTs || plan.createdAt,
+        titleUpdatedAt: plan.mergedTitleTs || plan.createdAt,
       };
       indexDirty = true;
     }
 
     // Persist board folder assignment exclusively in folders.json
-    if (folderToRemote) {
-      nextRemoteBoardFolders[id] = {
-        folderId: mergedFolderId,
-        updatedAt: mergedFolderTs,
+    if (plan.folderToRemote) {
+      nextRemoteBoardFolders[plan.id] = {
+        folderId: plan.mergedFolderId,
+        updatedAt: plan.mergedFolderTs,
       };
       foldersDirty = true;
+    }
+  }
+
+  // 3f. Phase 3 I/O: delete stale old remote filenames that are no longer claimed
+  if (staleRemoteFiles.size > 0) {
+    const activeFinalLower = new Set();
+    for (const entry of Object.values(nextRemoteBoards)) {
+      if (!entry || entry.deletedAt) continue;
+      const fn = entry.fileName || `${entry.id}.excalidraw`;
+      activeFinalLower.add(fn.toLowerCase());
+    }
+    for (const oldFile of staleRemoteFiles) {
+      if (activeFinalLower.has(oldFile.toLowerCase())) continue;
+      try {
+        await davFetch(
+          config,
+          boardFileUrl(oldFile),
+          { method: "DELETE" },
+          fetchFn
+        );
+      } catch {}
     }
   }
 

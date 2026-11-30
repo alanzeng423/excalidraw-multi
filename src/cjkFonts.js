@@ -1,4 +1,6 @@
 const STORAGE_KEY = "excalidraw-multi:cjk-font";
+const LATIN_STORAGE_KEY = "excalidraw-multi:latin-font";
+export const DEFAULT_LATIN_FONT_FAMILY = 5;
 
 export const ENGLISH_FONT_FAMILIES = {
   1: "Virgil",
@@ -15,6 +17,63 @@ export const ENGLISH_FONT_FAMILIES = {
   13: "Playwrite AR Guides",
   14: "Bentham",
 };
+
+export const LATIN_FONT_OPTIONS = [
+  {
+    id: 5,
+    name: "Excalifont",
+    zh: "Excalifont",
+    en: "Excalifont",
+    tagZh: "默认 · 手绘",
+    tagEn: "Default · Hand",
+    previewFamily: '"Excalifont", "Xiaolai", cursive',
+  },
+  {
+    id: 6,
+    name: "Nunito",
+    zh: "Nunito",
+    en: "Nunito",
+    tagZh: "现代正常",
+    tagEn: "Normal",
+    previewFamily: '"Nunito", system-ui, sans-serif',
+  },
+  {
+    id: 8,
+    name: "Comic Shanns",
+    zh: "Comic Shanns",
+    en: "Comic Shanns",
+    tagZh: "手绘代码",
+    tagEn: "Code Sketch",
+    previewFamily: '"Comic Shanns", ui-monospace, monospace',
+  },
+  {
+    id: 2,
+    name: "Helvetica",
+    zh: "Helvetica",
+    en: "Helvetica",
+    tagZh: "商务无衬线",
+    tagEn: "Sans-serif",
+    previewFamily: "Helvetica, Arial, sans-serif",
+  },
+  {
+    id: 3,
+    name: "Cascadia",
+    zh: "Cascadia",
+    en: "Cascadia",
+    tagZh: "等宽代码",
+    tagEn: "Monospace",
+    previewFamily: '"Cascadia", ui-monospace, monospace',
+  },
+  {
+    id: 1,
+    name: "Virgil",
+    zh: "Virgil",
+    en: "Virgil",
+    tagZh: "经典手绘",
+    tagEn: "Classic Hand",
+    previewFamily: '"Virgil", cursive',
+  },
+];
 
 export const CJK_FONTS = [
   // Standard / Common Chinese Fonts
@@ -180,6 +239,7 @@ const FONT_BY_ID = new Map(CJK_FONTS.map((f) => [f.id, f]));
 const injectedUrls = new Map(); // cssUrl -> Promise<void>
 const legacyTextIds = new Set();
 const loadedListeners = new Set();
+const defaultFontListeners = new Set();
 
 function readInitialDefaultId() {
   try {
@@ -189,8 +249,39 @@ function readInitialDefaultId() {
   return "lxgw-wenkai";
 }
 
+function readInitialDefaultLatinFamily() {
+  try {
+    const raw = localStorage.getItem(LATIN_STORAGE_KEY);
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isInteger(parsed) && ENGLISH_FONT_FAMILIES[parsed]) {
+        return parsed;
+      }
+    }
+  } catch {}
+  return DEFAULT_LATIN_FONT_FAMILY;
+}
+
 let defaultCjkId = readInitialDefaultId();
+let defaultLatinFontFamily = readInitialDefaultLatinFamily();
 let cjkEpoch = 0;
+
+function emitDefaultFontsChange() {
+  const snapshot = {
+    cjkFontId: defaultCjkId,
+    latinFontFamily: defaultLatinFontFamily,
+  };
+  for (const fn of defaultFontListeners) {
+    try {
+      fn(snapshot);
+    } catch {}
+  }
+}
+
+export function onDefaultFontsChange(fn) {
+  defaultFontListeners.add(fn);
+  return () => defaultFontListeners.delete(fn);
+}
 
 function bumpEpoch() {
   cjkEpoch += 1;
@@ -224,7 +315,35 @@ export function setDefaultCjkFontId(id) {
     localStorage.setItem(STORAGE_KEY, id);
   } catch {}
   ensureCjkFontLoaded(id);
+  emitDefaultFontsChange();
   return defaultCjkId;
+}
+
+export function getDefaultLatinFontFamily() {
+  return defaultLatinFontFamily;
+}
+
+export function setDefaultLatinFontFamily(familyId) {
+  const num = Number(familyId);
+  if (!Number.isInteger(num) || !ENGLISH_FONT_FAMILIES[num]) {
+    return defaultLatinFontFamily;
+  }
+  defaultLatinFontFamily = num;
+  try {
+    localStorage.setItem(LATIN_STORAGE_KEY, String(num));
+  } catch {}
+  emitDefaultFontsChange();
+  return defaultLatinFontFamily;
+}
+
+export function reloadDefaultFontsFromStorage() {
+  defaultCjkId = readInitialDefaultId();
+  defaultLatinFontFamily = readInitialDefaultLatinFamily();
+  emitDefaultFontsChange();
+  return {
+    cjkFontId: defaultCjkId,
+    latinFontFamily: defaultLatinFontFamily,
+  };
 }
 
 export function markLegacyTextIds(elements) {

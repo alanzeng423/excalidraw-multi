@@ -22,6 +22,7 @@ import {
   renameBoard,
   renameFolder,
   stripAppState,
+  updateBoardSlug,
 } from "./storage";
 import {
   getLastSyncAt,
@@ -37,6 +38,9 @@ import {
   pruneSelectionToVisible,
   resolveVisibleTargets,
 } from "./selectionCore";
+import FontSettingsModal from "./FontSettingsModal";
+import SlugModal from "./SlugModal";
+import { getBoardPath } from "./slugCore";
 
 const THEME_KEY = "excalidraw-multi:home-theme";
 const ACTIVE_FOLDER_KEY = "excalidraw-multi:active-folder";
@@ -160,11 +164,12 @@ function BoardPreview({ boardId, updatedAt, dark }) {
   );
 }
 
-function WebDAVModal({ config, onClose, onSavedAndSync }) {
+function WebDAVModal({ config, isZh = true, onClose, onSavedAndSync }) {
   const [form, setForm] = useState(() => ({
     ...config,
     url: config.url || "",
     folder: config.folder || "excalidraw",
+    useTitleFilename: Boolean(config.useTitleFilename),
   }));
   const [showPwd, setShowPwd] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -325,7 +330,11 @@ function WebDAVModal({ config, onClose, onSavedAndSync }) {
               checked={form.autoSync}
               onChange={(e) => update("autoSync", e.target.checked)}
             />
-            <span>Auto-sync on open & after edits</span>
+            <span>
+              {isZh
+                ? "打开和编辑后自动同步"
+                : "Auto-sync on open & after edits"}
+            </span>
           </label>
           <label className="check-item">
             <input
@@ -333,7 +342,23 @@ function WebDAVModal({ config, onClose, onSavedAndSync }) {
               checked={form.useProxy}
               onChange={(e) => update("useProxy", e.target.checked)}
             />
-            <span>Use built-in CORS proxy (recommended)</span>
+            <span>
+              {isZh
+                ? "使用内置 CORS 代理（推荐）"
+                : "Use built-in CORS proxy (recommended)"}
+            </span>
+          </label>
+          <label className="check-item">
+            <input
+              type="checkbox"
+              checked={Boolean(form.useTitleFilename)}
+              onChange={(e) => update("useTitleFilename", e.target.checked)}
+            />
+            <span>
+              {isZh
+                ? "以画板名作为文件名保存（如 会议纪要.excalidraw，重名自动加后缀）"
+                : "Save remote files using board title (e.g. Notes.excalidraw)"}
+            </span>
           </label>
         </div>
 
@@ -449,6 +474,8 @@ export default function Home() {
   });
   const [davConfig, setDavConfig] = useState(() => getWebDAVConfig());
   const [davModalOpen, setDavModalOpen] = useState(false);
+  const [fontModalOpen, setFontModalOpen] = useState(false);
+  const [slugModalBoard, setSlugModalBoard] = useState(null);
   const [syncState, setSyncState] = useState("idle"); // idle | syncing | ok | error
   const [syncMsg, setSyncMsg] = useState("");
   const [lastSyncAt, setLastSyncAt] = useState(() => getLastSyncAt());
@@ -951,7 +978,14 @@ export default function Home() {
   // Keyboard shortcuts: Ctrl/Cmd+A (select all), Escape (clear), Delete (batch delete)
   useEffect(() => {
     const onKey = (e) => {
-      if (davModalOpen || editingId || editingFolderId || creatingFolderParent !== undefined) {
+      if (
+        davModalOpen ||
+        fontModalOpen ||
+        slugModalBoard ||
+        editingId ||
+        editingFolderId ||
+        creatingFolderParent !== undefined
+      ) {
         return;
       }
       const tag = document.activeElement?.tagName;
@@ -989,6 +1023,8 @@ export default function Home() {
     return () => window.removeEventListener("keydown", onKey);
   }, [
     davModalOpen,
+    fontModalOpen,
+    slugModalBoard,
     editingId,
     editingFolderId,
     creatingFolderParent,
@@ -1031,7 +1067,7 @@ export default function Home() {
     }
     if (e.button === 0) {
       e.preventDefault();
-      navigate(`/board/${board.id}`);
+      navigate(getBoardPath(board));
     }
   };
 
@@ -1455,6 +1491,28 @@ export default function Home() {
                 <span className="tool-label">WebDAV</span>
               </button>
             )}
+
+            <button
+              className="tool-btn icon-only"
+              type="button"
+              title={isZh ? "默认字体设置" : "Default fonts"}
+              aria-label={isZh ? "默认字体设置" : "Default fonts"}
+              onClick={() => setFontModalOpen(true)}
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M4 20 10.5 4h3L20 20" />
+                <path d="M6.8 14h10.4" />
+              </svg>
+            </button>
 
             <button
               className="tool-btn icon-only"
@@ -1906,7 +1964,7 @@ export default function Home() {
                           </button>
                           <a
                             className="tile-preview-link"
-                            href={`/board/${board.id}`}
+                            href={getBoardPath(board)}
                             onClick={(e) => handleBoardLinkClick(e, board)}
                           >
                             <BoardPreview
@@ -1933,7 +1991,7 @@ export default function Home() {
                               <div className="tile-title-row">
                                 <a
                                   className="tile-title"
-                                  href={`/board/${board.id}`}
+                                  href={getBoardPath(board)}
                                   onClick={(e) => handleBoardLinkClick(e, board)}
                                 >
                                   {board.title}
@@ -1956,12 +2014,31 @@ export default function Home() {
                             )}
 
                             <div className="tile-footer">
-                              <span
-                                className="tile-meta"
-                                title={`Created ${formatShortDate(board.createdAt)}`}
-                              >
-                                {formatShortDate(board.updatedAt)}
-                              </span>
+                              <div className="tile-meta-group">
+                                <span
+                                  className="tile-meta"
+                                  title={`Created ${formatShortDate(board.createdAt)}`}
+                                >
+                                  {formatShortDate(board.updatedAt)}
+                                </span>
+                                {board.slug && (
+                                  <button
+                                    type="button"
+                                    className="tile-slug-badge"
+                                    title={
+                                      isZh
+                                        ? `自定义链接：/board/${board.slug}（点击编辑）`
+                                        : `Custom slug: /board/${board.slug} (click to edit)`
+                                    }
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSlugModalBoard(board);
+                                    }}
+                                  >
+                                    /{board.slug}
+                                  </button>
+                                )}
+                              </div>
 
                               <div className="tile-actions">
                                 <div className="move-menu-wrap">
@@ -2024,7 +2101,7 @@ export default function Home() {
 
                                 <a
                                   className="tile-icon-btn"
-                                  href={`/board/${board.id}`}
+                                  href={getBoardPath(board)}
                                   target="_blank"
                                   rel="noreferrer"
                                   title={isZh ? "新标签页打开" : "Open in new tab"}
@@ -2280,7 +2357,7 @@ export default function Home() {
                       className="ctx-item"
                       onClick={() => {
                         setCtxMenu(null);
-                        navigate(`/board/${targetBoard.id}`);
+                        navigate(getBoardPath(targetBoard));
                       }}
                     >
                       <span>{isZh ? "打开画板" : "Open board"}</span>
@@ -2290,7 +2367,7 @@ export default function Home() {
                       className="ctx-item"
                       onClick={() => {
                         setCtxMenu(null);
-                        window.open(`/board/${targetBoard.id}`, "_blank");
+                        window.open(getBoardPath(targetBoard), "_blank");
                       }}
                     >
                       <span>{isZh ? "在新标签页打开" : "Open in new tab"}</span>
@@ -2305,6 +2382,16 @@ export default function Home() {
                       }}
                     >
                       <span>{isZh ? "重命名" : "Rename"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ctx-item"
+                      onClick={() => {
+                        setCtxMenu(null);
+                        setSlugModalBoard(targetBoard);
+                      }}
+                    >
+                      <span>{isZh ? "自定义链接 (Slug)" : "Custom URL (Slug)"}</span>
                     </button>
                     <button
                       type="button"
@@ -2517,6 +2604,7 @@ export default function Home() {
       {davModalOpen && (
         <WebDAVModal
           config={davConfig}
+          isZh={isZh}
           onClose={() => setDavModalOpen(false)}
           onSavedAndSync={async (saved, disabledOnly) => {
             setDavConfig(saved);
@@ -2527,6 +2615,31 @@ export default function Home() {
             }
             await runManualSync(saved);
           }}
+        />
+      )}
+
+      {fontModalOpen && (
+        <FontSettingsModal
+          isZh={isZh}
+          isDark={dark}
+          onClose={() => setFontModalOpen(false)}
+        />
+      )}
+
+      {slugModalBoard && (
+        <SlugModal
+          board={slugModalBoard}
+          isZh={isZh}
+          isDark={dark}
+          onSave={async (nextSlug) => {
+            const res = await updateBoardSlug(slugModalBoard.id, nextSlug);
+            if (res?.ok) {
+              scheduleAutoSync(2000);
+              await refresh();
+            }
+            return res;
+          }}
+          onClose={() => setSlugModalBoard(null)}
         />
       )}
 
