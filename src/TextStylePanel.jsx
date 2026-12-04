@@ -46,6 +46,10 @@ import {
   splitCells,
   tableToMarkdown,
 } from "./tableData";
+import {
+  buildMatchedSizeElements,
+  getSelectedResizableBlocks,
+} from "./smartGuidesCore";
 
 const EMPTY_ACTIVE = {
   block: null,
@@ -354,6 +358,20 @@ function findTablePanelAnchor(panelCol) {
   return { append: true };
 }
 
+function findSizeMatchAnchor(panelCol) {
+  // Prefer mounting right after Excalidraw's native Align / Distribute section
+  const fieldsets = Array.from(panelCol.children).filter(
+    (el) => el.tagName === "FIELDSET" || el.querySelector?.("fieldset")
+  );
+  for (const fs of fieldsets) {
+    const legend = fs.querySelector("legend")?.textContent || "";
+    if (/对齐|align/i.test(legend)) {
+      return { after: fs };
+    }
+  }
+  return { append: true };
+}
+
 function mountHostAtAnchor(panelCol, hostRef, className, anchor) {
   if (!panelCol || !anchor) {
     if (hostRef.current) {
@@ -397,6 +415,9 @@ export default function TextStylePanel({
   const [styleHostEl, setStyleHostEl] = useState(null);
   // 3. Table controls panel (when a Table Card is selected/active)
   const [tableHostEl, setTableHostEl] = useState(null);
+  // 4. Multi-select Match Width / Height / Size panel
+  const [sizeMatchHostEl, setSizeMatchHostEl] = useState(null);
+  const [multiBlockCount, setMultiBlockCount] = useState(0);
   const [selectedTableEl, setSelectedTableEl] = useState(null);
   const [tableSel, setTableSel] = useState(() => getTableSelection());
   const [copiedTableMd, setCopiedTableMd] = useState(false);
@@ -413,6 +434,7 @@ export default function TextStylePanel({
   const cjkBtnHostRef = useRef(null);
   const styleHostRef = useRef(null);
   const tableHostRef = useRef(null);
+  const sizeMatchHostRef = useRef(null);
   const popoverRef = useRef(null);
   const lastSelRef = useRef({ start: 0, end: 0 });
   const isZh = langCode === "zh-CN";
@@ -488,9 +510,13 @@ export default function TextStylePanel({
       styleHostRef.current = null;
       tableHostRef.current?.remove();
       tableHostRef.current = null;
+      sizeMatchHostRef.current?.remove();
+      sizeMatchHostRef.current = null;
       setCjkBtnHostEl(null);
       setStyleHostEl(null);
       setTableHostEl(null);
+      setSizeMatchHostEl(null);
+      setMultiBlockCount(0);
       return;
     }
 
@@ -502,9 +528,13 @@ export default function TextStylePanel({
       styleHostRef.current = null;
       tableHostRef.current?.remove();
       tableHostRef.current = null;
+      sizeMatchHostRef.current?.remove();
+      sizeMatchHostRef.current = null;
       setCjkBtnHostEl(null);
       setStyleHostEl(null);
       setTableHostEl(null);
+      setSizeMatchHostEl(null);
+      setMultiBlockCount(0);
       return;
     }
 
@@ -546,6 +576,22 @@ export default function TextStylePanel({
       tblEl ? findTablePanelAnchor(panelCol) : null
     );
     setTableHostEl((prev) => (prev === nextTable ? prev : nextTable));
+
+    // 4. Mount Match Width / Height / Size controls when 2+ resizable blocks are selected
+    const multiCount = api
+      ? getSelectedResizableBlocks(
+          api.getSceneElements(),
+          api.getAppState()?.selectedElementIds
+        ).length
+      : 0;
+    setMultiBlockCount((prev) => (prev === multiCount ? prev : multiCount));
+    const nextSizeMatch = mountHostAtAnchor(
+      panelCol,
+      sizeMatchHostRef,
+      "md-size-match-host",
+      multiCount >= 2 ? findSizeMatchAnchor(panelCol) : null
+    );
+    setSizeMatchHostEl((prev) => (prev === nextSizeMatch ? prev : nextSizeMatch));
   }, [api, readOnly]);
 
   useEffect(() => {
@@ -602,8 +648,27 @@ export default function TextStylePanel({
       styleHostRef.current = null;
       tableHostRef.current?.remove();
       tableHostRef.current = null;
+      sizeMatchHostRef.current?.remove();
+      sizeMatchHostRef.current = null;
     };
   }, [api, nativeMd, readOnly, syncPortalHosts, refreshActiveState]);
+
+  const applyMatchSize = useCallback(
+    (mode) => {
+      if (!api || readOnly) return;
+      const appState = api.getAppState();
+      const allElements = api.getSceneElementsIncludingDeleted();
+      const res = buildMatchedSizeElements(
+        allElements,
+        appState?.selectedElementIds,
+        mode
+      );
+      if (res.changed) {
+        api.updateScene({ elements: res.elements });
+      }
+    },
+    [api, readOnly]
+  );
 
   // Close floating left-panel popover on outside click or Escape
   useEffect(() => {
@@ -2067,6 +2132,56 @@ export default function TextStylePanel({
             </div>
           </fieldset>,
           tableHostEl
+        )}
+
+      {/* 3.5 Multi-select Match Width / Height / Size controls */}
+      {sizeMatchHostEl &&
+        multiBlockCount >= 2 &&
+        !readOnly &&
+        createPortal(
+          <fieldset className="md-style-section md-size-match-section">
+            <legend>{isZh ? "尺寸统一" : "Match size"}</legend>
+            <div className="md-size-match-row">
+              <button
+                type="button"
+                className="md-size-match-btn"
+                title={isZh ? "将选中块统一为最大宽度" : "Match widest block width"}
+                onMouseDown={preventBlur}
+                onClick={() => applyMatchSize("width")}
+              >
+                <IconSvg size={13}>
+                  <path d="M4 12h16M7 9l-3 3 3 3M17 9l3 3-3 3" />
+                </IconSvg>
+                <span>{isZh ? "等宽" : "Width"}</span>
+              </button>
+              <button
+                type="button"
+                className="md-size-match-btn"
+                title={isZh ? "将选中块统一为最大高度" : "Match tallest block height"}
+                onMouseDown={preventBlur}
+                onClick={() => applyMatchSize("height")}
+              >
+                <IconSvg size={13}>
+                  <path d="M12 4v16M9 7l3-3 3 3M9 17l3 3 3-3" />
+                </IconSvg>
+                <span>{isZh ? "等高" : "Height"}</span>
+              </button>
+              <button
+                type="button"
+                className="md-size-match-btn"
+                title={isZh ? "将选中块同时统一宽和高" : "Match both width and height"}
+                onMouseDown={preventBlur}
+                onClick={() => applyMatchSize("both")}
+              >
+                <IconSvg size={13}>
+                  <rect x="4" y="4" width="16" height="16" rx="2" />
+                  <path d="M8 12h8M12 8v8" />
+                </IconSvg>
+                <span>{isZh ? "等尺寸" : "Both"}</span>
+              </button>
+            </div>
+          </fieldset>,
+          sizeMatchHostEl
         )}
 
       {/* 4. Feishu-style bottom '+' & right '+' edge rails for selected Native Markdown Table */}

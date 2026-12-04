@@ -36,6 +36,8 @@ export default function BoardSidebar({
   onCreateNoteAnchor,
   nativeMd,
   onToggleNativeMd,
+  smartGuides,
+  onToggleSmartGuides,
   defaultFonts,
   onOpenFontSettings,
   onOpenSlugSettings,
@@ -630,6 +632,24 @@ export default function BoardSidebar({
                       {nativeMd ? (isZh ? "已开启" : "ON") : isZh ? "已关闭" : "OFF"}
                     </span>
                   </button>
+
+                  {onToggleSmartGuides && (
+                    <button
+                      type="button"
+                      className={`bsb-pref-row ${smartGuides ? "is-on" : ""}`}
+                      onClick={onToggleSmartGuides}
+                      title={
+                        isZh
+                          ? "拖动对齐、等距及缩放等宽/等高辅助线（按住 Alt 临时关闭吸附）"
+                          : "PowerPoint-style alignment, spacing & equal-size guides (hold Alt to bypass snap)"
+                      }
+                    >
+                      <span>{isZh ? "智能对齐与等宽" : "Smart guides"}</span>
+                      <span className="bsb-pref-pill">
+                        {smartGuides ? (isZh ? "已开启" : "ON") : isZh ? "已关闭" : "OFF"}
+                      </span>
+                    </button>
+                  )}
 
                   {onOpenFontSettings && (
                     <button

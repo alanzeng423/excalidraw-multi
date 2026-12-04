@@ -27,6 +27,16 @@ import { getBoardPath, safeDecodeRef } from "./slugCore";
 import SlugModal from "./SlugModal";
 import { isPdfFile } from "./pdfCore";
 import PdfImportModal from "./PdfImportModal";
+import SmartGuidesOverlay from "./SmartGuidesOverlay";
+import {
+  collectReferenceBoxes,
+  computeDragGuides,
+  computeResizeGuides,
+  getElementBox,
+  getGroupBox,
+  getSmartGuidesEnabled,
+  setSmartGuidesEnabled,
+} from "./smartGuidesCore";
 import { scheduleAutoSync } from "./webdav";
 import { createShareLink } from "./share";
 import { DEFAULT_MARKDOWN, MARKDOWN_LINK } from "./markdown";
@@ -149,6 +159,7 @@ function BoardCanvas({ id }) {
   const [readOnly, setReadOnly] = useState(false);
   const [deleted, setDeleted] = useState(false);
   const [nativeMd, setNativeMd] = useState(() => getNativeMarkdownEnabled());
+  const [smartGuides, setSmartGuides] = useState(() => getSmartGuidesEnabled());
   const [langCode, setLangCode] = useState(getSavedLang);
   const [shareOpen, setShareOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
@@ -182,6 +193,41 @@ function BoardCanvas({ id }) {
   langRef.current = langCode;
   const agentToastTimerRef = useRef(null);
   const outlineHashRef = useRef("");
+  const smartGuidesRef = useRef(smartGuides);
+  smartGuidesRef.current = smartGuides;
+  const smartGuidesBusRef = useRef(null);
+  const altKeyRef = useRef(false);
+  const guideSessionRef = useRef({
+    mode: null,
+    elementId: null,
+    anchorBox: null,
+    pendingSnap: null,
+    lastGuides: null,
+    fadeTimer: null,
+  });
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === "Alt") altKeyRef.current = true;
+    };
+    const onKeyUp = (e) => {
+      if (e.key === "Alt") altKeyRef.current = false;
+    };
+    const onBlur = () => {
+      altKeyRef.current = false;
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+      if (guideSessionRef.current.fadeTimer) {
+        clearTimeout(guideSessionRef.current.fadeTimer);
+      }
+    };
+  }, []);
 
   const readyRef = useRef(false);
   const readOnlyRef = useRef(false);
@@ -378,6 +424,7 @@ function BoardCanvas({ id }) {
             ...(scene?.appState || {}),
             currentItemFontFamily:
               scene?.appState?.currentItemFontFamily ?? defaultLatin,
+            objectsSnapModeEnabled: getSmartGuidesEnabled(),
             ...(seededNote ? { scrollX: 0, scrollY: 0 } : {}),
             collaborators: new Map(),
           },
@@ -489,6 +536,222 @@ function BoardCanvas({ id }) {
       }
 
       if (!readyRef.current || readOnlyRef.current) return;
+
+      // PowerPoint-style Smart Guides (drag alignment/spacing + resize/draw equal-width/height)
+      if (api) {
+        const sess = guideSessionRef.current;
+        const zoom = appState?.zoom?.value || 1;
+        const scrollX = appState?.scrollX || 0;
+        const scrollY = appState?.scrollY || 0;
+        const viewW = (appState?.width || 1200) / zoom;
+        const viewH = (appState?.height || 800) / zoom;
+        const viewportBox = {
+          left: -scrollX,
+          top: -scrollY,
+          right: -scrollX + viewW,
+          bottom: -scrollY + viewH,
+        };
+        const threshold = 6 / zoom;
+
+        const isResizing = Boolean(appState?.resizingElement || appState?.isResizing);
+        const isDrawingNew = Boolean(
+          appState?.newElement &&
+            appState.newElement.type !== "freedraw" &&
+            appState.newElement.type !== "line" &&
+            appState.newElement.type !== "arrow"
+        );
+        const isDraggingSel = Boolean(
+          appState?.selectedElementsAreBeingDragged ||
+            (appState?.draggingElement && !appState?.newElement)
+        );
+
+        if (!smartGuidesRef.current || altKeyRef.current) {
+          sess.mode = null;
+          sess.elementId = null;
+          sess.anchorBox = null;
+          sess.pendingSnap = null;
+          smartGuidesBusRef.current?.clear();
+        } else if (isResizing || isDrawingNew) {
+          if (sess.fadeTimer) {
+            clearTimeout(sess.fadeTimer);
+            sess.fadeTimer = null;
+          }
+          let activeEl = isDrawingNew ? appState.newElement : appState.resizingElement;
+          if (!activeEl) {
+            const selIds = Object.keys(appState?.selectedElementIds || {}).filter(
+              (k) => appState.selectedElementIds[k]
+            );
+            if (selIds.length === 1) {
+              activeEl = elements.find((e) => e && !e.isDeleted && e.id === selIds[0]);
+            }
+          } else {
+            const latest = elements.find((e) => e && !e.isDeleted && e.id === activeEl.id);
+            if (latest) activeEl = latest;
+          }
+
+          if (activeEl && !activeEl.isDeleted) {
+            const curBox = getElementBox(activeEl);
+            const nextMode = isDrawingNew ? "draw" : "resize";
+            if (sess.mode !== nextMode || sess.elementId !== activeEl.id) {
+              sess.mode = nextMode;
+              sess.elementId = activeEl.id;
+              sess.anchorBox = isDrawingNew ? null : curBox;
+            }
+            const exclude = new Set([activeEl.id]);
+            const refBoxes = collectReferenceBoxes(elements, exclude, viewportBox);
+            const guides = computeResizeGuides(curBox, refBoxes, threshold, {
+              anchorBox: sess.anchorBox,
+            });
+            sess.pendingSnap = guides.snapBox
+              ? {
+                  elementId: activeEl.id,
+                  snapBox: guides.snapBox,
+                  sizeGuides: guides.sizeGuides,
+                }
+              : null;
+            sess.lastGuides = guides;
+            const hasAny =
+              guides.alignmentLines.length > 0 || guides.sizeGuides.length > 0;
+            if (hasAny) {
+              const sig = `r:${Math.round(curBox.left)},${Math.round(curBox.top)},${Math.round(curBox.width)},${Math.round(curBox.height)}:${Math.round(scrollX)},${Math.round(scrollY)},${zoom.toFixed(2)}:${guides.alignmentLines.length}:${guides.sizeGuides.map((g) => `${g.axis}${g.value}`).join(",")}`;
+              smartGuidesBusRef.current?.update(
+                { guides, viewport: { zoom, scrollX, scrollY } },
+                sig
+              );
+            } else {
+              smartGuidesBusRef.current?.clear();
+            }
+          }
+        } else if (isDraggingSel) {
+          if (sess.fadeTimer) {
+            clearTimeout(sess.fadeTimer);
+            sess.fadeTimer = null;
+          }
+          sess.mode = "drag";
+          sess.elementId = null;
+          sess.anchorBox = null;
+          sess.pendingSnap = null;
+
+          const selIdSet = new Set(
+            Object.keys(appState?.selectedElementIds || {}).filter(
+              (k) => appState.selectedElementIds[k]
+            )
+          );
+          if (appState?.draggingElement?.id) selIdSet.add(appState.draggingElement.id);
+          const activeEls = elements.filter(
+            (e) => e && !e.isDeleted && selIdSet.has(e.id) && !e.containerId
+          );
+          const groupBox = getGroupBox(activeEls);
+          if (groupBox) {
+            const refBoxes = collectReferenceBoxes(elements, selIdSet, viewportBox);
+            const guides = computeDragGuides(groupBox, refBoxes, threshold);
+            const hasAny =
+              guides.alignmentLines.length > 0 || guides.spacingGuides.length > 0;
+            if (hasAny) {
+              const sig = `d:${Math.round(groupBox.left)},${Math.round(groupBox.top)}:${Math.round(scrollX)},${Math.round(scrollY)},${zoom.toFixed(2)}:${guides.alignmentLines.length}:${guides.spacingGuides.length}`;
+              smartGuidesBusRef.current?.update(
+                { guides, viewport: { zoom, scrollX, scrollY } },
+                sig
+              );
+            } else {
+              smartGuidesBusRef.current?.clear();
+            }
+          } else {
+            smartGuidesBusRef.current?.clear();
+          }
+        } else {
+          // Transitioning to idle: apply pending equal-width / equal-height snap on pointerup
+          const pending = sess.pendingSnap;
+          sess.mode = null;
+          sess.elementId = null;
+          sess.anchorBox = null;
+          sess.pendingSnap = null;
+
+          if (pending && pending.snapBox) {
+            const target = elements.find(
+              (e) => e && !e.isDeleted && e.id === pending.elementId
+            );
+            const sb = pending.snapBox;
+            if (target) {
+              const cur = getElementBox(target);
+              const closeEnough =
+                cur &&
+                Math.abs(cur.width - sb.width) <= threshold * 1.6 &&
+                Math.abs(cur.height - sb.height) <= threshold * 1.6;
+              const needsAdjust =
+                closeEnough &&
+                (Math.abs(cur.width - sb.width) > 0.25 ||
+                  Math.abs(cur.height - sb.height) > 0.25 ||
+                  Math.abs(cur.left - sb.left) > 0.25 ||
+                  Math.abs(cur.top - sb.top) > 0.25);
+
+              if (needsAdjust) {
+                const now = Date.now();
+                const allEls = api.getSceneElementsIncludingDeleted();
+                const snappedTarget = {
+                  ...target,
+                  x: sb.left,
+                  y: sb.top,
+                  width: sb.width,
+                  height: sb.height,
+                  version: (target.version || 0) + 1,
+                  versionNonce: Math.floor(Math.random() * 2147483647),
+                  updated: now,
+                };
+                const snappedElements = allEls.map((el) => {
+                  if (el.id === target.id) return snappedTarget;
+                  if (el.type === "text" && el.containerId === target.id && !el.isDeleted) {
+                    const pad = 10;
+                    const nx = snappedTarget.x + (snappedTarget.width - (el.width || 0)) / 2;
+                    let ny = snappedTarget.y + (snappedTarget.height - (el.height || 0)) / 2;
+                    if (el.verticalAlign === "top") ny = snappedTarget.y + pad;
+                    else if (el.verticalAlign === "bottom") {
+                      ny = snappedTarget.y + snappedTarget.height - (el.height || 0) - pad;
+                    }
+                    return {
+                      ...el,
+                      x: nx,
+                      y: ny,
+                      version: (el.version || 0) + 1,
+                      versionNonce: Math.floor(Math.random() * 2147483647),
+                      updated: now,
+                    };
+                  }
+                  return el;
+                });
+                api.updateScene({ elements: snappedElements });
+              }
+
+              if (closeEnough && pending.sizeGuides?.length > 0) {
+                smartGuidesBusRef.current?.update(
+                  {
+                    guides: {
+                      alignmentLines: [],
+                      spacingGuides: [],
+                      sizeGuides: pending.sizeGuides,
+                      snapBox: null,
+                      fading: true,
+                    },
+                    viewport: { zoom, scrollX, scrollY },
+                  },
+                  `fade:${pending.elementId}:${Date.now()}`
+                );
+                if (sess.fadeTimer) clearTimeout(sess.fadeTimer);
+                sess.fadeTimer = setTimeout(() => {
+                  sess.fadeTimer = null;
+                  smartGuidesBusRef.current?.clear();
+                }, 650);
+              } else {
+                smartGuidesBusRef.current?.clear();
+              }
+            } else {
+              smartGuidesBusRef.current?.clear();
+            }
+          } else if (!sess.fadeTimer) {
+            smartGuidesBusRef.current?.clear();
+          }
+        }
+      }
 
       // Enforce pinned position & promote placeholder note to real note once edited
       if (api) {
@@ -719,6 +982,21 @@ function BoardCanvas({ id }) {
       handleToggleNativeMd();
     }
   }, [handleToggleNativeMd]);
+
+  const handleToggleSmartGuides = useCallback(() => {
+    const next = setSmartGuidesEnabled(!smartGuidesRef.current);
+    setSmartGuides(next);
+    if (!next) {
+      if (guideSessionRef.current.fadeTimer) {
+        clearTimeout(guideSessionRef.current.fadeTimer);
+        guideSessionRef.current.fadeTimer = null;
+      }
+      smartGuidesBusRef.current?.clear();
+    }
+    api?.updateScene({
+      appState: { objectsSnapModeEnabled: next },
+    });
+  }, [api]);
 
   const handleInsertMarkdownCard = useCallback(() => {
     if (!api || readOnlyRef.current) return;
@@ -1355,6 +1633,8 @@ function BoardCanvas({ id }) {
         onCreateNoteAnchor={handleCreateNoteAnchor}
         nativeMd={nativeMd}
         onToggleNativeMd={handleToggleNativeMd}
+        smartGuides={smartGuides}
+        onToggleSmartGuides={handleToggleSmartGuides}
         defaultFonts={defaultFonts}
         onOpenFontSettings={() => setFontModalOpen(true)}
         onOpenSlugSettings={() => setSlugModalOpen(true)}
@@ -1367,6 +1647,11 @@ function BoardCanvas({ id }) {
         onDragOverCapture={handleStageDragOverCapture}
         onDropCapture={handleStageDropCapture}
       >
+        <SmartGuidesOverlay
+          busRef={smartGuidesBusRef}
+          isDark={isDark}
+          isZh={isZh}
+        />
         {(readOnly || deleted) && (
           <div className={`banner ${deleted ? "danger" : ""}`}>
             {deleted
@@ -1621,6 +1906,11 @@ function BoardCanvas({ id }) {
                 {isZh
                   ? `原生文字 Markdown 排版：${nativeMd ? "已开启" : "已关闭"}`
                   : `Native text Markdown: ${nativeMd ? "ON" : "OFF"}`}
+              </MainMenu.Item>
+              <MainMenu.Item onSelect={handleToggleSmartGuides}>
+                {isZh
+                  ? `智能对齐与等宽辅助线：${smartGuides ? "已开启" : "已关闭"}`
+                  : `Smart alignment & size guides: ${smartGuides ? "ON" : "OFF"}`}
               </MainMenu.Item>
               <MainMenu.Item onSelect={handleInsertMarkdownCard}>
                 {isZh ? "插入 Markdown 卡片 (Alt+M)" : "Insert Markdown card (Alt+M)"}
