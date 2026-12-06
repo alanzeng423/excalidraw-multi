@@ -68,6 +68,11 @@ function summarizeTableElement(el, isZh) {
 }
 
 function sortByReadingOrder(a, b) {
+  const aHasSlide = a.kind === "frame" && Number.isFinite(a.slideOrder);
+  const bHasSlide = b.kind === "frame" && Number.isFinite(b.slideOrder);
+  if (aHasSlide && bHasSlide && a.slideOrder !== b.slideOrder) {
+    return a.slideOrder - b.slideOrder;
+  }
   const dy = (a.y || 0) - (b.y || 0);
   if (Math.abs(dy) > 24) return dy;
   return (a.x || 0) - (b.x || 0);
@@ -103,6 +108,10 @@ export function extractBoardOutline(elements, { isZh = true } = {}) {
         x: el.x || 0,
         y: el.y || 0,
         frameId: null,
+        slideOrder: Number.isFinite(el.customData?.slideOrder)
+          ? el.customData.slideOrder
+          : null,
+        slideHidden: Boolean(el.customData?.slideHidden),
       };
       frameMap.set(el.id, node);
       topNodes.push(node);

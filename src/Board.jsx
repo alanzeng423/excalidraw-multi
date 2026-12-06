@@ -91,6 +91,13 @@ import {
   enforcePinnedPositions,
   extractBoardOutline,
 } from "./outlineCore";
+import {
+  extractOrderedFrames,
+  moveFrameSlide,
+  toggleFrameHiddenInScene,
+} from "./presentationCore";
+import PresentationOverlay from "./PresentationOverlay";
+import PdfExportModal from "./PdfExportModal";
 
 const LANG_KEY = "excalidraw-multi:lang";
 const SIDEBAR_OPEN_KEY = "excalidraw-multi:board-sidebar-open";
@@ -178,6 +185,10 @@ function BoardCanvas({ id }) {
   const [shareOpen, setShareOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [cloudSyncOpen, setCloudSyncOpen] = useState(false);
+  const [pdfExportOpen, setPdfExportOpen] = useState(false);
+  const [presenting, setPresenting] = useState(false);
+  const [presentStartFrameId, setPresentStartFrameId] = useState(null);
+  const [orderedFrames, setOrderedFrames] = useState([]);
   const [cloudSyncState, setCloudSyncState] = useState(() => getCloudSyncState());
   const [agentOpen, setAgentOpen] = useState(false);
   const [agentConfig, setAgentConfig] = useState(() => getBoardAgentConfig(id));
@@ -215,6 +226,9 @@ function BoardCanvas({ id }) {
   langRef.current = langCode;
   const agentToastTimerRef = useRef(null);
   const outlineHashRef = useRef("");
+  const framesHashRef = useRef("");
+  const presentingRef = useRef(presenting);
+  presentingRef.current = presenting;
   const smartGuidesRef = useRef(smartGuides);
   smartGuidesRef.current = smartGuides;
   const smartGuidesBusRef = useRef(null);
@@ -438,6 +452,12 @@ function BoardCanvas({ id }) {
         setOutlineItems(
           extractBoardOutline(initialElements, { isZh: langRef.current === "zh-CN" })
         );
+        setOrderedFrames(
+          extractOrderedFrames(initialElements, {
+            isZh: langRef.current === "zh-CN",
+            includeHidden: true,
+          })
+        );
         setTimeout(() => {
           readyRef.current = true;
         }, 0);
@@ -559,15 +579,34 @@ function BoardCanvas({ id }) {
       const elementsChanged = hash !== versionHashRef.current;
 
       if (elementsChanged || outlineHashRef.current === "") {
+        const isZhNow = langRef.current === "zh-CN";
         const nextOutline = extractBoardOutline(elements, {
-          isZh: langRef.current === "zh-CN",
+          isZh: isZhNow,
         });
         const sig = nextOutline
-          .map((o) => `${o.id}:${o.text}:${o.depth}:${o.meta}`)
+          .map(
+            (o) =>
+              `${o.id}:${o.text}:${o.depth}:${o.meta}:${o.slideOrder ?? ""}:${o.slideHidden ? 1 : 0}`
+          )
           .join("|");
         if (sig !== outlineHashRef.current) {
           outlineHashRef.current = sig;
           setOutlineItems(nextOutline);
+        }
+
+        const nextFrames = extractOrderedFrames(elements, {
+          isZh: isZhNow,
+          includeHidden: true,
+        });
+        const fSig = nextFrames
+          .map(
+            (f) =>
+              `${f.id}:${f.name}:${f.hidden ? 1 : 0}:${Math.round(f.width)}x${Math.round(f.height)}`
+          )
+          .join("|");
+        if (fSig !== framesHashRef.current) {
+          framesHashRef.current = fSig;
+          setOrderedFrames(nextFrames);
         }
       }
 
@@ -1268,13 +1307,71 @@ function BoardCanvas({ id }) {
     [api]
   );
 
-  // Alt+M shortcut to insert a Markdown card, Alt+T to insert a Table card
+  const handleMoveFrameSlide = useCallback(
+    (frameId, delta) => {
+      if (!api || readOnlyRef.current) return;
+      const all = api.getSceneElementsIncludingDeleted();
+      const next = moveFrameSlide(all, frameId, delta);
+      if (next !== all) {
+        api.updateScene({ elements: next });
+      }
+    },
+    [api]
+  );
+
+  const handleToggleFrameHidden = useCallback(
+    (frameId) => {
+      if (!api || readOnlyRef.current) return;
+      const all = api.getSceneElementsIncludingDeleted();
+      const next = toggleFrameHiddenInScene(all, frameId);
+      if (next !== all) {
+        api.updateScene({ elements: next });
+      }
+    },
+    [api]
+  );
+
+  const handleStartPresentation = useCallback(
+    (startFrameId = null) => {
+      if (!api) return;
+      const liveFrames = extractOrderedFrames(api.getSceneElements(), {
+        isZh: langRef.current === "zh-CN",
+        includeHidden: true,
+      });
+      setOrderedFrames(liveFrames);
+      if (liveFrames.length === 0) {
+        api.setToast?.({
+          message:
+            langRef.current === "zh-CN"
+              ? "请先按 F 键添加至少一个画框（Frame）再进入幻灯片演示"
+              : "Press F to add at least one Frame before starting Presentation Mode",
+          closable: true,
+          duration: 3200,
+        });
+        return;
+      }
+      setPresentStartFrameId(startFrameId || null);
+      setPresenting(true);
+    },
+    [api]
+  );
+
+  const handleExitPresentation = useCallback(() => {
+    setPresenting(false);
+    setPresentStartFrameId(null);
+    requestAnimationFrame(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+  }, []);
+
+  // Alt+M shortcut to insert a Markdown card, Alt+T to insert a Table card, Alt+P to present
   useEffect(() => {
     const onKeyDown = (e) => {
       if (
         e.altKey &&
         !e.ctrlKey &&
         !e.metaKey &&
+        !presentingRef.current &&
         document.activeElement?.tagName !== "INPUT" &&
         document.activeElement?.tagName !== "TEXTAREA"
       ) {
@@ -1285,12 +1382,15 @@ function BoardCanvas({ id }) {
         } else if (key === "t") {
           e.preventDefault();
           handleInsertTableCard();
+        } else if (key === "p") {
+          e.preventDefault();
+          handleStartPresentation(null);
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleInsertMarkdownCard, handleInsertTableCard]);
+  }, [handleInsertMarkdownCard, handleInsertTableCard, handleStartPresentation]);
 
   const validateEmbeddable = useCallback((link) => {
     if (
@@ -1714,42 +1814,54 @@ function BoardCanvas({ id }) {
       ? `${window.location.origin}${window.location.pathname}`
       : undefined;
 
+  const visibleSlideCount = useMemo(
+    () => orderedFrames.filter((f) => !f.hidden).length,
+    [orderedFrames]
+  );
+
   return (
     <div
-      className={`board ${sidebarOpen ? "has-sidebar-open" : ""} ${
+      className={`board ${sidebarOpen && !presenting ? "has-sidebar-open" : ""} ${
         isDark ? "is-dark" : ""
-      }`}
-      data-sidebar-tab={sidebarOpen ? sidebarTab : "closed"}
+      } ${presenting ? "is-presenting" : ""}`}
+      data-sidebar-tab={sidebarOpen && !presenting ? sidebarTab : "closed"}
     >
-      <BoardSidebar
-        open={sidebarOpen}
-        onToggleOpen={() => setSidebarOpen((v) => !v)}
-        activeTab={sidebarTab}
-        onTabChange={setSidebarTab}
-        boardId={id}
-        boardTitle={title}
-        boardSlug={slug}
-        isDark={isDark}
-        isZh={isZh}
-        readOnly={readOnly}
-        api={api}
-        outlineItems={outlineItems}
-        hasPropsPanel={hasPropsPanel}
-        noteAnchor={noteAnchorState}
-        onToggleNotePin={handleToggleNotePin}
-        onFocusNoteAnchor={handleFocusNoteAnchor}
-        onCreateNoteAnchor={handleCreateNoteAnchor}
-        nativeMd={nativeMd}
-        onToggleNativeMd={handleToggleNativeMd}
-        smartGuides={smartGuides}
-        onToggleSmartGuides={handleToggleSmartGuides}
-        defaultFonts={defaultFonts}
-        onOpenFontSettings={() => setFontModalOpen(true)}
-        onOpenSlugSettings={() => setSlugModalOpen(true)}
-        onOpenHistory={() => setHistoryOpen(true)}
-        onSwitchBoard={handleSwitchBoard}
-        onGoHome={handleGoHome}
-      />
+      {!presenting && (
+        <BoardSidebar
+          open={sidebarOpen}
+          onToggleOpen={() => setSidebarOpen((v) => !v)}
+          activeTab={sidebarTab}
+          onTabChange={setSidebarTab}
+          boardId={id}
+          boardTitle={title}
+          boardSlug={slug}
+          isDark={isDark}
+          isZh={isZh}
+          readOnly={readOnly}
+          api={api}
+          outlineItems={outlineItems}
+          orderedFrames={orderedFrames}
+          hasPropsPanel={hasPropsPanel}
+          noteAnchor={noteAnchorState}
+          onToggleNotePin={handleToggleNotePin}
+          onFocusNoteAnchor={handleFocusNoteAnchor}
+          onCreateNoteAnchor={handleCreateNoteAnchor}
+          nativeMd={nativeMd}
+          onToggleNativeMd={handleToggleNativeMd}
+          smartGuides={smartGuides}
+          onToggleSmartGuides={handleToggleSmartGuides}
+          defaultFonts={defaultFonts}
+          onOpenFontSettings={() => setFontModalOpen(true)}
+          onOpenSlugSettings={() => setSlugModalOpen(true)}
+          onOpenHistory={() => setHistoryOpen(true)}
+          onStartPresentation={handleStartPresentation}
+          onOpenPdfExport={() => setPdfExportOpen(true)}
+          onMoveFrameSlide={handleMoveFrameSlide}
+          onToggleFrameHidden={handleToggleFrameHidden}
+          onSwitchBoard={handleSwitchBoard}
+          onGoHome={handleGoHome}
+        />
+      )}
 
       <div
         className="board-canvas-stage"
@@ -1790,7 +1902,7 @@ function BoardCanvas({ id }) {
           </div>
         )}
 
-        {noteAnchorState?.selected && !readOnly && (
+        {noteAnchorState?.selected && !readOnly && !presenting && (
           <div
             className={`note-anchor-bar ${isDark ? "is-dark" : ""}`}
             style={{
@@ -1843,11 +1955,12 @@ function BoardCanvas({ id }) {
         onChange={handleChange}
         langCode={langCode}
         libraryReturnUrl={libraryReturnUrl}
-        viewModeEnabled={readOnly || undefined}
+        viewModeEnabled={readOnly || presenting || undefined}
+        zenModeEnabled={presenting || undefined}
         validateEmbeddable={validateEmbeddable}
         renderEmbeddable={renderEmbeddable}
         UIOptions={{ canvasActions: { toggleTheme: true } }}
-        renderTopRightUI={() => (
+        renderTopRightUI={() => presenting ? null : (
           <div className="board-topbar-island">
             {!sidebarOpen && (
               <button
@@ -1992,6 +2105,31 @@ function BoardCanvas({ id }) {
               </button>
             )}
 
+            {visibleSlideCount > 0 && (
+              <button
+                type="button"
+                className="topbar-btn present-topbar-btn"
+                title={
+                  isZh
+                    ? `进入 Frame 幻灯片演示模式 (${visibleSlideCount} 页 · Alt+P)`
+                    : `Present Frames (${visibleSlideCount} slides · Alt+P)`
+                }
+                onClick={() => handleStartPresentation(null)}
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M6 4l15 8-15 8V4z" />
+                </svg>
+                <span>{isZh ? "演示" : "Present"}</span>
+                <span className="topbar-pill-count">{visibleSlideCount}</span>
+              </button>
+            )}
+
             <button
               type="button"
               className="topbar-btn icon-only"
@@ -2120,6 +2258,14 @@ function BoardCanvas({ id }) {
               </MainMenu.Item>
             </>
           )}
+          <MainMenu.Item onSelect={() => handleStartPresentation(null)}>
+            {isZh
+              ? `演示模式 · Frame 幻灯片${visibleSlideCount > 0 ? ` (${visibleSlideCount} 页)` : ""} (Alt+P)`
+              : `Present Slides${visibleSlideCount > 0 ? ` (${visibleSlideCount})` : ""} (Alt+P)`}
+          </MainMenu.Item>
+          <MainMenu.Item onSelect={() => setPdfExportOpen(true)}>
+            {isZh ? "导出为 PDF（按画框分页 / 整板）…" : "Export as PDF (Slides / Full board)…"}
+          </MainMenu.Item>
           <MainMenu.Item onSelect={() => setShareOpen(true)}>
             {isZh ? "生成只读分享链接" : "Create read-only share link"}
           </MainMenu.Item>
@@ -2150,15 +2296,46 @@ function BoardCanvas({ id }) {
       </Excalidraw>
       </div>
 
-      <TextStylePanel
-        api={api}
-        langCode={langCode}
-        nativeMd={nativeMd}
-        onToggleNativeMd={handleToggleNativeMd}
-        onEnsureNativeMd={handleEnsureNativeMd}
-        onUpdateTable={handleUpdateTable}
-        readOnly={readOnly}
-      />
+      {!presenting && (
+        <TextStylePanel
+          api={api}
+          langCode={langCode}
+          nativeMd={nativeMd}
+          onToggleNativeMd={handleToggleNativeMd}
+          onEnsureNativeMd={handleEnsureNativeMd}
+          onUpdateTable={handleUpdateTable}
+          readOnly={readOnly}
+        />
+      )}
+
+      {presenting && (
+        <PresentationOverlay
+          api={api}
+          allFrames={orderedFrames}
+          initialFrameId={presentStartFrameId}
+          boardTitle={title}
+          isDark={isDark}
+          isZh={isZh}
+          readOnly={readOnly}
+          onMoveFrame={handleMoveFrameSlide}
+          onToggleFrameHidden={handleToggleFrameHidden}
+          onOpenPdfExport={() => setPdfExportOpen(true)}
+          onExit={handleExitPresentation}
+        />
+      )}
+
+      {pdfExportOpen && (
+        <PdfExportModal
+          api={api}
+          boardTitle={title}
+          isZh={isZh}
+          dark={isDark}
+          readOnly={readOnly}
+          onMoveFrame={handleMoveFrameSlide}
+          onToggleFrameHidden={handleToggleFrameHidden}
+          onClose={() => setPdfExportOpen(false)}
+        />
+      )}
 
       {agentToast && !pendingAgentConfirm && (
         <div className="agent-live-toast" role="status" aria-live="polite">

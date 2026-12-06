@@ -30,6 +30,7 @@ export default function BoardSidebar({
   readOnly,
   api,
   outlineItems,
+  orderedFrames = [],
   hasPropsPanel,
   noteAnchor,
   onToggleNotePin,
@@ -43,6 +44,11 @@ export default function BoardSidebar({
   onOpenFontSettings,
   onOpenSlugSettings,
   onOpenHistory,
+  onStartPresentation,
+  onOpenPdfExport,
+  onMoveFrameSlide,
+  onToggleFrameHidden,
+  onOpenGlobalSearch,
   onSwitchBoard,
   onGoHome,
 }) {
@@ -309,29 +315,45 @@ export default function BoardSidebar({
           <span>{isZh ? "工作区" : "Workspace"}</span>
         </button>
 
-        <button
-          type="button"
-          className="bsb-icon-btn"
-          title={isZh ? "收起左边栏 (Ctrl+\\)" : "Collapse sidebar (Ctrl+\\)"}
-          aria-label={isZh ? "收起左边栏" : "Collapse sidebar"}
-          onClick={onToggleOpen}
-        >
-          <svg
-            width="15"
-            height="15"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.9"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
+        <div className="bsb-header-actions">
+          {onOpenGlobalSearch && (
+            <button
+              type="button"
+              className="bsb-icon-btn"
+              title={isZh ? "跨画板全文搜索 (⌘K / Ctrl+K)" : "Global full-text search (⌘K / Ctrl+K)"}
+              aria-label={isZh ? "全局全文搜索" : "Global search"}
+              onClick={onOpenGlobalSearch}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.5-3.5" />
+              </svg>
+            </button>
+          )}
+          <button
+            type="button"
+            className="bsb-icon-btn"
+            title={isZh ? "收起左边栏 (Ctrl+\\)" : "Collapse sidebar (Ctrl+\\)"}
+            aria-label={isZh ? "收起左边栏" : "Collapse sidebar"}
+            onClick={onToggleOpen}
           >
-            <rect x="3" y="4" width="18" height="16" rx="2.5" />
-            <path d="M9 4v16" />
-            <path d="m15 10-2 2 2 2" />
-          </svg>
-        </button>
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="3" y="4" width="18" height="16" rx="2.5" />
+              <path d="M9 4v16" />
+              <path d="m15 10-2 2 2 2" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       {/* 3-Tab Switcher: 目录 / 大纲 / 属性 */}
@@ -533,7 +555,10 @@ export default function BoardSidebar({
       )}
 
       {/* Tab 2: Live Canvas Outline (H1-H3 + Frames + Tables) */}
-      {activeTab === "outline" && (
+      {activeTab === "outline" && (() => {
+        const frameById = new Map((orderedFrames || []).map((f, idx) => [f.id, { ...f, idx }]));
+        const visibleSlideCount = (orderedFrames || []).filter((f) => !f.hidden).length;
+        return (
         <div className="bsb-body">
           <div className="bsb-outline-head">
             <span>{isZh ? "页面大纲" : "Page outline"}</span>
@@ -559,6 +584,37 @@ export default function BoardSidebar({
             )}
           </div>
 
+          {orderedFrames.length > 0 && (
+            <div className="bsb-slides-bar">
+              <button
+                type="button"
+                className="bsb-slides-btn is-primary"
+                disabled={visibleSlideCount === 0}
+                title={isZh ? "从第一页开始全屏演示 (Alt+P)" : "Start slide presentation (Alt+P)"}
+                onClick={() => onStartPresentation?.(null)}
+              >
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M6 4l15 8-15 8V4z" />
+                </svg>
+                <span>
+                  {isZh ? `演示 (${visibleSlideCount})` : `Present (${visibleSlideCount})`}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="bsb-slides-btn"
+                title={isZh ? "按画框导出多页 PDF" : "Export slides as PDF"}
+                onClick={() => onOpenPdfExport?.()}
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <path d="M14 2v6h6" />
+                </svg>
+                <span>PDF</span>
+              </button>
+            </div>
+          )}
+
           <div className="bsb-scroll">
             {outlineItems.length === 0 ? (
               <div className="bsb-empty">
@@ -573,46 +629,118 @@ export default function BoardSidebar({
               </div>
             ) : (
               <div className="bsb-outline-list">
-                {outlineItems.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`bsb-outline-item is-${item.kind} ${
-                      activeOutlineId === item.id ? "active" : ""
-                    }`}
-                    style={{ paddingLeft: `${10 + item.depth * 13}px` }}
-                    title={item.text}
-                    onClick={() => handleJumpToOutline(item)}
-                  >
-                    {item.kind === "frame" ? (
-                      <span className="bsb-ol-ic is-frame" aria-hidden="true">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeDasharray="3 2">
-                          <rect x="4" y="4" width="16" height="16" rx="2" />
-                        </svg>
-                      </span>
-                    ) : item.kind === "table" ? (
-                      <span className="bsb-ol-ic is-table" aria-hidden="true">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                          <rect x="3" y="4" width="18" height="16" rx="1" />
-                          <path d="M3 10h18M9 10v10M15 10v10" />
-                        </svg>
-                      </span>
-                    ) : (
-                      <span className={`bsb-ol-tag is-${item.kind}`}>
-                        {item.meta}
-                      </span>
-                    )}
-                    <span className="bsb-ol-text">{item.text}</span>
-                    {item.kind === "table" && item.meta && (
-                      <span className="bsb-ol-meta">{item.meta}</span>
-                    )}
-                  </button>
-                ))}
+                {outlineItems.map((item) => {
+                  const frameInfo =
+                    item.kind === "frame" ? frameById.get(item.elementId) : null;
+                  if (frameInfo) {
+                    return (
+                      <div
+                        key={item.id}
+                        className={`bsb-outline-frame-row ${
+                          activeOutlineId === item.id ? "active" : ""
+                        } ${frameInfo.hidden ? "is-hidden" : ""}`}
+                      >
+                        <button
+                          type="button"
+                          className="bsb-outline-item is-frame"
+                          style={{ paddingLeft: `${10 + item.depth * 13}px` }}
+                          title={item.text}
+                          onClick={() => handleJumpToOutline(item)}
+                        >
+                          <span className="bsb-slide-pill">
+                            {frameInfo.hidden ? "×" : frameInfo.slideNumber}
+                          </span>
+                          <span className="bsb-ol-text">{item.text}</span>
+                        </button>
+                        <div className="bsb-frame-actions">
+                          {!frameInfo.hidden && (
+                            <button
+                              type="button"
+                              className="bsb-frame-act-btn"
+                              title={isZh ? "从此页开始演示" : "Present from this slide"}
+                              onClick={() => onStartPresentation?.(frameInfo.id)}
+                            >
+                              ▶
+                            </button>
+                          )}
+                          {!readOnly && (
+                            <>
+                              <button
+                                type="button"
+                                className="bsb-frame-act-btn"
+                                disabled={frameInfo.idx === 0}
+                                title={isZh ? "上移顺序" : "Move earlier"}
+                                onClick={() => onMoveFrameSlide?.(frameInfo.id, -1)}
+                              >
+                                ↑
+                              </button>
+                              <button
+                                type="button"
+                                className="bsb-frame-act-btn"
+                                disabled={frameInfo.idx === orderedFrames.length - 1}
+                                title={isZh ? "下移顺序" : "Move later"}
+                                onClick={() => onMoveFrameSlide?.(frameInfo.id, 1)}
+                              >
+                                ↓
+                              </button>
+                              <button
+                                type="button"
+                                className={`bsb-frame-act-btn ${frameInfo.hidden ? "is-off" : ""}`}
+                                title={
+                                  frameInfo.hidden
+                                    ? isZh
+                                      ? "取消隐藏（参与演示和 PDF）"
+                                      : "Include in slides & PDF"
+                                    : isZh
+                                      ? "在演示与 PDF 中隐藏"
+                                      : "Hide from slides & PDF"
+                                }
+                                onClick={() => onToggleFrameHidden?.(frameInfo.id)}
+                              >
+                                {frameInfo.hidden ? "○" : "●"}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`bsb-outline-item is-${item.kind} ${
+                        activeOutlineId === item.id ? "active" : ""
+                      }`}
+                      style={{ paddingLeft: `${10 + item.depth * 13}px` }}
+                      title={item.text}
+                      onClick={() => handleJumpToOutline(item)}
+                    >
+                      {item.kind === "table" ? (
+                        <span className="bsb-ol-ic is-table" aria-hidden="true">
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                            <rect x="3" y="4" width="18" height="16" rx="1" />
+                            <path d="M3 10h18M9 10v10M15 10v10" />
+                          </svg>
+                        </span>
+                      ) : (
+                        <span className={`bsb-ol-tag is-${item.kind}`}>
+                          {item.meta}
+                        </span>
+                      )}
+                      <span className="bsb-ol-text">{item.text}</span>
+                      {item.kind === "table" && item.meta && (
+                        <span className="bsb-ol-meta">{item.meta}</span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Tab 3: Docked Excalidraw Properties Slot */}
       {activeTab === "props" && (
@@ -701,6 +829,17 @@ export default function BoardSidebar({
                       <span className="bsb-pref-pill">
                         {isZh ? "查看" : "View"}
                       </span>
+                    </button>
+                  )}
+
+                  {onOpenPdfExport && (
+                    <button
+                      type="button"
+                      className="bsb-pref-row"
+                      onClick={onOpenPdfExport}
+                    >
+                      <span>{isZh ? "导出为 PDF" : "Export to PDF"}</span>
+                      <span className="bsb-pref-pill">PDF</span>
                     </button>
                   )}
 
