@@ -14,14 +14,19 @@ import {
   createFolder,
   deleteBoards,
   deleteFolder,
-  listBoards,
+  emptyTrash,
+  listAllBoardMetas,
   listFolders,
   loadBoard,
   moveBoard,
   moveBoards,
+  onStorageEvent,
+  purgeExpiredTrash,
   renameBoard,
   renameFolder,
+  restoreBoards,
   stripAppState,
+  trashBoards,
   updateBoardSlug,
 } from "./storage";
 import {
@@ -33,11 +38,21 @@ import {
   testWebDAVConnection,
 } from "./webdav";
 import {
+  getCloudSyncState,
+  initCloudSync,
+  onCloudSyncState,
+  scheduleCloudSync,
+  syncCloudNow,
+} from "./cloudSync";
+import {
   executeScopedBoardDelete,
   filterVisibleBoards,
+  formatDeleteBoardsConfirm,
+  formatTrashBoardsConfirm,
   pruneSelectionToVisible,
   resolveVisibleTargets,
 } from "./selectionCore";
+import CloudSyncModal from "./CloudSyncModal";
 import FontSettingsModal from "./FontSettingsModal";
 import SlugModal from "./SlugModal";
 import PdfImportModal from "./PdfImportModal";
@@ -441,7 +456,20 @@ function FolderIcon({ open = false, size = 14 }) {
 
 export default function Home() {
   const isZh = useMemo(() => detectIsZh(), []);
-  const [boards, setBoards] = useState(null);
+  const [allBoards, setAllBoards] = useState(null);
+  const boards = useMemo(
+    () => (allBoards ? allBoards.filter((b) => !b.trashedAt) : null),
+    [allBoards]
+  );
+  const trashedBoards = useMemo(
+    () =>
+      allBoards
+        ? allBoards
+            .filter((b) => Boolean(b.trashedAt))
+            .sort((a, b) => (b.trashedAt || 0) - (a.trashedAt || 0))
+        : [],
+    [allBoards]
+  );
   const [folders, setFolders] = useState([]);
   const [activeFolder, setActiveFolder] = useState(() => {
     try {
@@ -477,6 +505,8 @@ export default function Home() {
   });
   const [davConfig, setDavConfig] = useState(() => getWebDAVConfig());
   const [davModalOpen, setDavModalOpen] = useState(false);
+  const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [cloudSyncState, setCloudSyncState] = useState(() => getCloudSyncState());
   const [fontModalOpen, setFontModalOpen] = useState(false);
   const [slugModalBoard, setSlugModalBoard] = useState(null);
   const [pendingPdfFile, setPendingPdfFile] = useState(null);
@@ -489,8 +519,8 @@ export default function Home() {
   const navigate = useNavigate();
 
   const refresh = useCallback(async () => {
-    const [bList, fList] = await Promise.all([listBoards(), listFolders()]);
-    setBoards(bList);
+    const [bList, fList] = await Promise.all([listAllBoardMetas(), listFolders()]);
+    setAllBoards(bList);
     setFolders(fList);
   }, []);
 
@@ -527,7 +557,14 @@ export default function Home() {
   useEffect(() => {
     document.title = "Boards · Excalidraw";
     bootstrapExcalidrawFonts();
-    refresh();
+    purgeExpiredTrash()
+      .then((purged) => {
+        if (purged > 0) scheduleCloudSync(800);
+      })
+      .finally(() => refresh());
+
+    initCloudSync().catch(() => {});
+    const offCloud = onCloudSyncState(setCloudSyncState);
 
     const cfg = getWebDAVConfig();
     if (cfg.enabled && cfg.autoSync) {
@@ -535,9 +572,22 @@ export default function Home() {
     }
 
     const onUpdate = () => refresh();
+    const offLocal = onStorageEvent((evt) => {
+      if (
+        evt?.type === "list" ||
+        evt?.type === "deleted" ||
+        evt?.type === "trashed" ||
+        evt?.type === "restored" ||
+        evt?.type === "remote-sync"
+      ) {
+        refresh();
+      }
+    });
     channel?.addEventListener("message", onUpdate);
     window.addEventListener("focus", onUpdate);
     return () => {
+      offCloud();
+      offLocal();
       channel?.removeEventListener("message", onUpdate);
       window.removeEventListener("focus", onUpdate);
     };
@@ -560,6 +610,7 @@ export default function Home() {
     if (
       activeFolder !== "all" &&
       activeFolder !== "unfiled" &&
+      activeFolder !== "trash" &&
       folders.length >= 0 &&
       boards !== null &&
       !folders.some((f) => f.id === activeFolder)
@@ -638,7 +689,9 @@ export default function Home() {
   }, [boards, folders, folderMap, childrenByParent]);
 
   const breadcrumbs = useMemo(() => {
-    if (activeFolder === "all" || activeFolder === "unfiled") return [];
+    if (activeFolder === "all" || activeFolder === "unfiled" || activeFolder === "trash") {
+      return [];
+    }
     const chain = [];
     const seen = new Set();
     let cur = folderMap.get(activeFolder);
@@ -664,12 +717,15 @@ export default function Home() {
     return out;
   }, [childrenByParent]);
 
+  const isTrashView = activeFolder === "trash";
   const currentFolderId =
-    activeFolder !== "all" && activeFolder !== "unfiled" ? activeFolder : null;
+    activeFolder !== "all" && activeFolder !== "unfiled" && activeFolder !== "trash"
+      ? activeFolder
+      : null;
 
   const currentSubfolders = useMemo(() => {
     if (query.trim()) return [];
-    if (activeFolder === "unfiled") return [];
+    if (activeFolder === "unfiled" || activeFolder === "trash") return [];
     if (activeFolder === "all") return [];
     return childrenByParent.get(activeFolder) || [];
   }, [activeFolder, childrenByParent, query]);
@@ -798,8 +854,8 @@ export default function Home() {
   };
 
   const filtered = useMemo(
-    () => filterVisibleBoards(boards || [], folders, activeFolder, query),
-    [boards, folders, activeFolder, query]
+    () => filterVisibleBoards(allBoards || [], folders, activeFolder, query),
+    [allBoards, folders, activeFolder, query]
   );
 
   const visibleSelectedIds = useMemo(
@@ -817,7 +873,7 @@ export default function Home() {
       return;
     }
     const [latestBoards, latestFolders] = await Promise.all([
-      listBoards(),
+      listAllBoardMetas(),
       listFolders(),
     ]);
     const latestVisible = filterVisibleBoards(
@@ -831,7 +887,7 @@ export default function Home() {
       latestVisible
     );
     if (targets.length === 0) {
-      setBoards(latestBoards);
+      setAllBoards(latestBoards);
       setFolders(latestFolders);
       setSelectedIds((prev) => pruneSelectionToVisible(prev, latestVisible));
       return;
@@ -853,21 +909,24 @@ export default function Home() {
       return;
     }
 
+    const permanent = activeFolder === "trash";
     const result = await executeScopedBoardDelete({
       candidateIds: currentTargets.map((b) => b.id),
       scope: { activeFolder, query },
       isZh,
       confirmFn: (msg) => confirm(msg),
+      formatConfirmFn: permanent ? formatDeleteBoardsConfirm : formatTrashBoardsConfirm,
       loadSnapshot: async () => {
         const [latestBoards, latestFolders] = await Promise.all([
-          listBoards(),
+          listAllBoardMetas(),
           listFolders(),
         ]);
         return { boards: latestBoards, folders: latestFolders };
       },
-      deleteInScope: (targetIds, scope) => deleteBoards(targetIds, scope),
+      deleteInScope: (targetIds, scope) =>
+        permanent ? deleteBoards(targetIds, scope) : trashBoards(targetIds, scope),
       onSnapshot: ({ boards: latestBoards, folders: latestFolders, visible }) => {
-        setBoards(latestBoards);
+        setAllBoards(latestBoards);
         setFolders(latestFolders);
         setSelectedIds((prev) => pruneSelectionToVisible(prev, visible));
       },
@@ -880,6 +939,48 @@ export default function Home() {
     } else if (result.staleAborted) {
       await refresh();
     }
+  };
+
+  const handleRestoreBoards = async (ids) => {
+    setCtxMenu(null);
+    const targets = resolveVisibleTargets(ids, filtered);
+    if (targets.length === 0) return;
+    await restoreBoards(targets.map((b) => b.id));
+    setSelectedIds(new Set());
+    scheduleAutoSync(2000);
+    await refresh();
+  };
+
+  const handleEmptyTrash = async () => {
+    if (trashedBoards.length === 0) return;
+    const msg = isZh
+      ? `确定永久清空回收站中的全部 ${trashedBoards.length} 个画板吗？此操作无法撤销。`
+      : `Permanently delete all ${trashedBoards.length} board(s) in Trash? This cannot be undone.`;
+    if (!confirm(msg)) return;
+    await emptyTrash();
+    setSelectedIds(new Set());
+    scheduleAutoSync(2000);
+    await refresh();
+  };
+
+  const handleTrashDrop = async (e) => {
+    e.preventDefault();
+    let ids = dragBoardIds;
+    try {
+      const rawJson = e.dataTransfer.getData("application/x-board-ids");
+      if (rawJson) {
+        const parsed = JSON.parse(rawJson);
+        if (Array.isArray(parsed) && parsed.length > 0) ids = parsed;
+      }
+    } catch {}
+    if (!ids || ids.length === 0) {
+      const single = e.dataTransfer.getData("text/x-board-id");
+      if (single) ids = [single];
+    }
+    setDragBoardIds([]);
+    setDragOverTarget(null);
+    if (!ids || ids.length === 0 || isTrashView) return;
+    await handleDeleteBoards(ids);
   };
 
   const handleExportBoard = async (board) => {
@@ -1002,6 +1103,7 @@ export default function Home() {
     const onKey = (e) => {
       if (
         davModalOpen ||
+        cloudModalOpen ||
         fontModalOpen ||
         slugModalBoard ||
         pendingPdfFile ||
@@ -1046,6 +1148,7 @@ export default function Home() {
     return () => window.removeEventListener("keydown", onKey);
   }, [
     davModalOpen,
+    cloudModalOpen,
     fontModalOpen,
     slugModalBoard,
     pendingPdfFile,
@@ -1451,7 +1554,95 @@ export default function Home() {
               </svg>
             </button>
 
-            {davConfig.enabled ? (
+            {/* Primary E2EE Cloud Sync button */}
+            {cloudSyncState.enabled ? (
+              <>
+                <button
+                  className={`tool-btn sync-btn ${
+                    cloudSyncState.status === "syncing"
+                      ? "syncing"
+                      : cloudSyncState.status === "error"
+                        ? "error"
+                        : "ok"
+                  }`}
+                  type="button"
+                  disabled={cloudSyncState.status === "syncing"}
+                  title={
+                    cloudSyncState.error ||
+                    (cloudSyncState.lastSyncAt
+                      ? `${isZh ? "云同步已连接 · 最近同步" : "Cloud Sync live · Last synced"} ${formatShortDate(cloudSyncState.lastSyncAt)}`
+                      : isZh
+                        ? "立即同步云端"
+                        : "Sync cloud now")
+                  }
+                  onClick={() => syncCloudNow().then(() => refresh()).catch(() => {})}
+                >
+                  <span
+                    className={`agent-btn-dot ${
+                      cloudSyncState.status === "live"
+                        ? "is-ok"
+                        : cloudSyncState.status === "syncing" || cloudSyncState.status === "connecting"
+                          ? "is-busy"
+                          : "is-warn"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="tool-label">
+                    {cloudSyncState.status === "syncing"
+                      ? isZh
+                        ? "同步中"
+                        : "Syncing"
+                      : isZh
+                        ? "云同步"
+                        : "Synced"}
+                  </span>
+                </button>
+                <button
+                  className="tool-btn icon-only"
+                  type="button"
+                  title={isZh ? "个人云同步设置 (E2EE)" : "Personal Cloud Sync settings"}
+                  aria-label={isZh ? "个人云同步设置" : "Cloud sync settings"}
+                  onClick={() => setCloudModalOpen(true)}
+                >
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+                  </svg>
+                </button>
+              </>
+            ) : (
+              <button
+                className="tool-btn"
+                type="button"
+                title={isZh ? "开启零账号端到端加密云同步" : "Enable zero-account E2EE Cloud Sync"}
+                onClick={() => setCloudModalOpen(true)}
+              >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+                </svg>
+                <span className="tool-label">{isZh ? "云同步" : "Cloud Sync"}</span>
+              </button>
+            )}
+
+            {/* Keep legacy WebDAV quick sync button when WebDAV is explicitly enabled */}
+            {davConfig.enabled && (
               <>
                 <button
                   className={`tool-btn sync-btn ${syncState}`}
@@ -1460,7 +1651,7 @@ export default function Home() {
                   title={
                     syncMsg ||
                     (lastSyncAt
-                      ? `Last synced ${formatShortDate(lastSyncAt)}`
+                      ? `WebDAV last synced ${formatShortDate(lastSyncAt)}`
                       : "Sync with WebDAV")
                   }
                   onClick={() => runManualSync()}
@@ -1482,7 +1673,7 @@ export default function Home() {
                     <path d="M16 16h5v5" />
                   </svg>
                   <span className="tool-label">
-                    {syncState === "syncing" ? "Syncing" : "Sync"}
+                    {syncState === "syncing" ? "DAV…" : "WebDAV"}
                   </span>
                 </button>
                 <button
@@ -1493,8 +1684,8 @@ export default function Home() {
                   onClick={() => setDavModalOpen(true)}
                 >
                   <svg
-                    width="15"
-                    height="15"
+                    width="14"
+                    height="14"
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
@@ -1502,31 +1693,11 @@ export default function Home() {
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   >
-                    <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+                    <circle cx="12" cy="12" r="3" />
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
                   </svg>
                 </button>
               </>
-            ) : (
-              <button
-                className="tool-btn"
-                type="button"
-                title="Configure WebDAV sync"
-                onClick={() => setDavModalOpen(true)}
-              >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
-                </svg>
-                <span className="tool-label">WebDAV</span>
-              </button>
             )}
 
             <button
@@ -1702,6 +1873,30 @@ export default function Home() {
                   <span className="folder-name">{isZh ? "未归类" : "Unfiled"}</span>
                   <span className="folder-count">{unfiledCount}</span>
                 </button>
+
+                <button
+                  type="button"
+                  className={`folder-item ${activeFolder === "trash" ? "active" : ""} ${dragOverTarget === "trash" ? "is-drag-over" : ""}`}
+                  onClick={() => {
+                    setQuery("");
+                    setActiveFolder("trash");
+                  }}
+                  onDragOver={(e) => handleFolderDragOver(e, "trash")}
+                  onDragLeave={() => {
+                    if (dragOverTarget === "trash") setDragOverTarget(null);
+                  }}
+                  onDrop={handleTrashDrop}
+                >
+                  <span className="folder-icon-wrap">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M3 6h18" />
+                      <path d="M8 6V4h8v2" />
+                      <path d="M19 6l-1 14H6L5 6" />
+                    </svg>
+                  </span>
+                  <span className="folder-name">{isZh ? "回收站" : "Trash"}</span>
+                  <span className="folder-count">{trashedBoards.length}</span>
+                </button>
               </div>
 
               <div className="folder-section-head">
@@ -1752,6 +1947,14 @@ export default function Home() {
                       {isZh ? "未归类" : "Unfiled"}
                       <span className="crumb-count">{unfiledCount}</span>
                     </span>
+                  ) : activeFolder === "trash" ? (
+                    <span className="crumb-current">
+                      {isZh ? "回收站" : "Trash"}
+                      <span className="crumb-count">{trashedBoards.length}</span>
+                      <span className="trash-retention-note">
+                        {isZh ? "· 30 天后自动永久清理" : "· Auto-purged after 30 days"}
+                      </span>
+                    </span>
                   ) : (
                     <>
                       <button
@@ -1784,25 +1987,37 @@ export default function Home() {
                   )}
                 </nav>
 
-                {!query.trim() && activeFolder !== "unfiled" && (
+                {!query.trim() && activeFolder === "trash" && trashedBoards.length > 0 ? (
                   <div className="workspace-bar-actions">
                     <button
                       type="button"
-                      className="tool-btn outline compact-btn"
-                      onClick={() => startCreateFolder(currentFolderId)}
+                      className="tool-btn danger-text compact-btn"
+                      onClick={handleEmptyTrash}
                     >
-                      <FolderIcon size={13} />
-                      <span>
-                        {currentFolderId
-                          ? isZh
-                            ? "新建子文件夹"
-                            : "New subfolder"
-                          : isZh
-                            ? "新建文件夹"
-                            : "New folder"}
-                      </span>
+                      <span>{isZh ? "清空回收站" : "Empty Trash"}</span>
                     </button>
                   </div>
+                ) : (
+                  !query.trim() && activeFolder !== "unfiled" && activeFolder !== "trash" && (
+                    <div className="workspace-bar-actions">
+                      <button
+                        type="button"
+                        className="tool-btn outline compact-btn"
+                        onClick={() => startCreateFolder(currentFolderId)}
+                      >
+                        <FolderIcon size={13} />
+                        <span>
+                          {currentFolderId
+                            ? isZh
+                              ? "新建子文件夹"
+                              : "New subfolder"
+                            : isZh
+                              ? "新建文件夹"
+                              : "New folder"}
+                        </span>
+                      </button>
+                    </div>
+                  )
                 )}
               </div>
 
@@ -1917,6 +2132,12 @@ export default function Home() {
                         {isZh ? "清空搜索" : "Clear search"}
                       </button>
                     </>
+                  ) : isTrashView ? (
+                    <p className="sketch-hint">
+                      {isZh
+                        ? "回收站为空。删除的画板会先在此保留 30 天，随时可还原。"
+                        : "Trash is empty. Deleted boards stay here for 30 days before being permanently removed."}
+                    </p>
                   ) : (
                     <>
                       <p className="sketch-hint">
@@ -2054,11 +2275,17 @@ export default function Home() {
                               <div className="tile-meta-group">
                                 <span
                                   className="tile-meta"
-                                  title={`Created ${formatShortDate(board.createdAt)}`}
+                                  title={
+                                    isTrashView && board.trashedAt
+                                      ? `${isZh ? "移入回收站于" : "Trashed"} ${formatShortDate(board.trashedAt)}`
+                                      : `Created ${formatShortDate(board.createdAt)}`
+                                  }
                                 >
-                                  {formatShortDate(board.updatedAt)}
+                                  {isTrashView && board.trashedAt
+                                    ? `${isZh ? "删于 " : "Trashed "}${formatShortDate(board.trashedAt)}`
+                                    : formatShortDate(board.updatedAt)}
                                 </span>
-                                {board.slug && (
+                                {!isTrashView && board.slug && (
                                   <button
                                     type="button"
                                     className="tile-slug-badge"
@@ -2078,6 +2305,54 @@ export default function Home() {
                               </div>
 
                               <div className="tile-actions">
+                                {isTrashView ? (
+                                  <>
+                                    <button
+                                      className="tile-icon-btn tile-restore-btn"
+                                      type="button"
+                                      title={isZh ? "还原画板" : "Restore board"}
+                                      aria-label={isZh ? "还原画板" : "Restore board"}
+                                      onClick={() => handleRestoreBoards([board.id])}
+                                    >
+                                      <svg
+                                        width="13"
+                                        height="13"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="2"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                      >
+                                        <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                                        <path d="M3 3v5h5" />
+                                      </svg>
+                                    </button>
+                                    <button
+                                      className="tile-icon-btn danger"
+                                      type="button"
+                                      title={isZh ? "彻底永久删除" : "Delete permanently"}
+                                      aria-label={isZh ? "彻底永久删除" : "Delete permanently"}
+                                      onClick={() => handleDelete(board)}
+                                    >
+                                      <svg
+                                        width="13"
+                                        height="13"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="1.9"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                      >
+                                        <path d="M3 6h18" />
+                                        <path d="M8 6V4h8v2" />
+                                        <path d="M19 6l-1 14H6L5 6" />
+                                      </svg>
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
                                 <div className="move-menu-wrap">
                                   <button
                                     className={`tile-icon-btn ${moveMenuBoardId === board.id ? "active" : ""}`}
@@ -2186,8 +2461,8 @@ export default function Home() {
                                 <button
                                   className="tile-icon-btn danger"
                                   type="button"
-                                  title={isZh ? "删除" : "Delete"}
-                                  aria-label={isZh ? "删除" : "Delete"}
+                                  title={isZh ? "移入回收站" : "Move to Trash"}
+                                  aria-label={isZh ? "移入回收站" : "Move to Trash"}
                                   onClick={() => handleDelete(board)}
                                 >
                                   <svg
@@ -2205,6 +2480,8 @@ export default function Home() {
                                     <path d="M19 6l-1 14H6L5 6" />
                                   </svg>
                                 </button>
+                                  </>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -2221,6 +2498,32 @@ export default function Home() {
 
       <footer className="canvas-footer">
         <span>Local IndexedDB</span>
+        <span aria-hidden="true">·</span>
+        {cloudSyncState.enabled ? (
+          <button
+            type="button"
+            className="footer-link"
+            onClick={() => setCloudModalOpen(true)}
+          >
+            {cloudSyncState.status === "live"
+              ? isZh
+                ? `Cloud E2EE 实时同步中${cloudSyncState.lastSyncAt ? ` · ${formatShortDate(cloudSyncState.lastSyncAt)}` : ""}`
+                : `Cloud E2EE live${cloudSyncState.lastSyncAt ? ` · ${formatShortDate(cloudSyncState.lastSyncAt)}` : ""}`
+              : cloudSyncState.status === "syncing"
+                ? isZh
+                  ? "Cloud E2EE 同步中…"
+                  : "Cloud E2EE syncing…"
+                : cloudSyncState.error || (isZh ? "Cloud E2EE 已启用" : "Cloud E2EE enabled")}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="footer-link"
+            onClick={() => setCloudModalOpen(true)}
+          >
+            {isZh ? "开启零账号 E2EE 云同步" : "Set up E2EE Cloud Sync"}
+          </button>
+        )}
         <span aria-hidden="true">·</span>
         {davConfig.enabled ? (
           <button
@@ -2239,7 +2542,7 @@ export default function Home() {
             className="footer-link"
             onClick={() => setDavModalOpen(true)}
           >
-            Set up WebDAV sync
+            WebDAV
           </button>
         )}
       </footer>
@@ -2286,46 +2589,56 @@ export default function Home() {
 
           <span className="batch-sep" aria-hidden="true" />
 
-          <div className="batch-move-wrap">
+          {isTrashView ? (
             <button
               type="button"
-              className="tool-btn outline compact-btn"
-              onClick={() => setBatchMoveOpen((o) => !o)}
+              className="tool-btn primary compact-btn"
+              onClick={() => handleRestoreBoards(Array.from(visibleSelectedIds))}
             >
-              <FolderIcon size={13} />
-              <span>{isZh ? "移动到文件夹" : "Move to folder"}</span>
+              <span>{isZh ? "还原选中" : "Restore"}</span>
             </button>
-            {batchMoveOpen && (
-              <div className="island move-popover batch-move-popover" role="menu">
-                <div className="move-popover-head">
-                  {isZh
-                    ? `移动 ${visibleSelectedIds.size} 个画板到…`
-                    : `Move ${visibleSelectedIds.size} boards to…`}
-                </div>
-                <button
-                  type="button"
-                  className="move-option"
-                  onClick={() => handleMoveBoards(Array.from(visibleSelectedIds), null)}
-                >
-                  <span>{isZh ? "未归类（根目录）" : "Unfiled (Root)"}</span>
-                </button>
-                {flattenedFolders.map((f) => (
+          ) : (
+            <div className="batch-move-wrap">
+              <button
+                type="button"
+                className="tool-btn outline compact-btn"
+                onClick={() => setBatchMoveOpen((o) => !o)}
+              >
+                <FolderIcon size={13} />
+                <span>{isZh ? "移动到文件夹" : "Move to folder"}</span>
+              </button>
+              {batchMoveOpen && (
+                <div className="island move-popover batch-move-popover" role="menu">
+                  <div className="move-popover-head">
+                    {isZh
+                      ? `移动 ${visibleSelectedIds.size} 个画板到…`
+                      : `Move ${visibleSelectedIds.size} boards to…`}
+                  </div>
                   <button
-                    key={f.id}
                     type="button"
                     className="move-option"
-                    style={{ paddingLeft: `${10 + f.depth * 14}px` }}
-                    onClick={() => handleMoveBoards(Array.from(visibleSelectedIds), f.id)}
+                    onClick={() => handleMoveBoards(Array.from(visibleSelectedIds), null)}
                   >
-                    <span className="move-option-label">
-                      <FolderIcon size={12} />
-                      <span>{f.name}</span>
-                    </span>
+                    <span>{isZh ? "未归类（根目录）" : "Unfiled (Root)"}</span>
                   </button>
-                ))}
-              </div>
-            )}
-          </div>
+                  {flattenedFolders.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      className="move-option"
+                      style={{ paddingLeft: `${10 + f.depth * 14}px` }}
+                      onClick={() => handleMoveBoards(Array.from(visibleSelectedIds), f.id)}
+                    >
+                      <span className="move-option-label">
+                        <FolderIcon size={12} />
+                        <span>{f.name}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <button
             type="button"
@@ -2335,7 +2648,15 @@ export default function Home() {
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
               <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" />
             </svg>
-            <span>{isZh ? "删除" : "Delete"}</span>
+            <span>
+              {isTrashView
+                ? isZh
+                  ? "彻底删除"
+                  : "Delete forever"
+                : isZh
+                  ? "移入回收站"
+                  : "Trash"}
+            </span>
           </button>
 
           <button
@@ -2387,6 +2708,42 @@ export default function Home() {
                   </div>
                 )}
 
+                {isTrashView ? (
+                  <>
+                    <button
+                      type="button"
+                      className="ctx-item"
+                      onClick={() => handleRestoreBoards(batchBoardIds)}
+                    >
+                      <span>
+                        {isMulti
+                          ? isZh
+                            ? `还原选中的 ${batchBoardIds.length} 个画板`
+                            : `Restore ${batchBoardIds.length} boards`
+                          : isZh
+                            ? "还原画板"
+                            : "Restore board"}
+                      </span>
+                    </button>
+                    <div className="ctx-sep" />
+                    <button
+                      type="button"
+                      className="ctx-item danger"
+                      onClick={() => handleDeleteBoards(batchBoardIds)}
+                    >
+                      <span>
+                        {isMulti
+                          ? isZh
+                            ? `彻底删除 ${batchBoardIds.length} 个画板`
+                            : `Delete ${batchBoardIds.length} forever`
+                          : isZh
+                            ? "彻底永久删除"
+                            : "Delete permanently"}
+                      </span>
+                    </button>
+                  </>
+                ) : (
+                  <>
                 {!isMulti && (
                   <>
                     <button
@@ -2490,13 +2847,15 @@ export default function Home() {
                   <span>
                     {isMulti
                       ? isZh
-                        ? `删除选中的 ${batchBoardIds.length} 个画板`
-                        : `Delete ${batchBoardIds.length} boards`
+                        ? `将选中的 ${batchBoardIds.length} 个画板移入回收站`
+                        : `Move ${batchBoardIds.length} boards to Trash`
                       : isZh
-                        ? "删除画板"
-                        : "Delete board"}
+                        ? "移入回收站"
+                        : "Move to Trash"}
                   </span>
                 </button>
+                  </>
+                )}
               </>
             )}
 
@@ -2637,6 +2996,17 @@ export default function Home() {
           </div>
         );
       })()}
+
+      {cloudModalOpen && (
+        <CloudSyncModal
+          syncState={cloudSyncState}
+          isZh={isZh}
+          dark={dark}
+          onOpenWebDAV={() => setDavModalOpen(true)}
+          onSynced={refresh}
+          onClose={() => setCloudModalOpen(false)}
+        />
+      )}
 
       {davModalOpen && (
         <WebDAVModal

@@ -1,5 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { MCP_INSTRUCTIONS, MCP_TOOLS } from "./mcpTools.js";
+import { WorkspaceSync } from "./syncVault.js";
+
+export { WorkspaceSync };
 
 const ALLOWED_WEBDAV_METHODS = new Set([
   "GET",
@@ -707,11 +710,276 @@ async function handleAgentRestCall(request, env, url) {
   return mcpJsonResponse(rpc, rpc.ok ? 200 : rpc.status || 500);
 }
 
+const MAX_SYNC_PUSH_BYTES = 20 * 1024 * 1024; // 20 MiB per push batch
+const MAX_SYNC_BLOB_BYTES = 25 * 1024 * 1024; // 25 MiB per encrypted asset
+
+function isLocalDevHostname(hostname) {
+  const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+  return h === "localhost" || h === "127.0.0.1" || h === "::1" || h.endsWith(".localhost");
+}
+
+async function sha256HexWorker(input) {
+  const bytes = new TextEncoder().encode(String(input || ""));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const arr = new Uint8Array(digest);
+  let out = "";
+  for (let i = 0; i < arr.length; i += 1) {
+    out += arr[i].toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+function parseAllowedVaults(raw) {
+  const map = new Map();
+  const entries = String(raw || "")
+    .split(/[\s,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const entry of entries) {
+    const colon = entry.indexOf(":");
+    if (colon > 0) {
+      const vid = entry.slice(0, colon).trim().toLowerCase();
+      const hash = entry.slice(colon + 1).trim().toLowerCase();
+      if (/^[a-f0-9]{16,64}$/.test(vid) && /^[a-f0-9]{64}$/.test(hash)) {
+        map.set(vid, hash);
+      }
+    } else {
+      const vid = entry.toLowerCase();
+      if (/^[a-f0-9]{16,64}$/.test(vid)) {
+        map.set(vid, null);
+      }
+    }
+  }
+  return map;
+}
+
+function syncJson(body, status = 200) {
+  return Response.json(body, {
+    status,
+    headers: { "Cache-Control": "no-store" },
+  });
+}
+
+function checkSyncGate(env, url, vaultId, authHash) {
+  const allowed = parseAllowedVaults(env.SYNC_ALLOWED_VAULTS);
+  if (allowed.size > 0) {
+    if (!allowed.has(vaultId)) {
+      return syncJson(
+        {
+          ok: false,
+          code: "VAULT_NOT_ALLOWED",
+          error:
+            "This vault is not authorized on this deployment. Add its SYNC_ALLOWED_VAULTS entry in Cloudflare environment variables.",
+        },
+        403
+      );
+    }
+    const expectedHash = allowed.get(vaultId);
+    if (expectedHash && authHash !== null && !constantTimeEqual(authHash, expectedHash)) {
+      return syncJson(
+        {
+          ok: false,
+          code: "INVALID_AUTH",
+          error: "Invalid Sync Key for this vault.",
+        },
+        401
+      );
+    }
+    return null;
+  }
+
+  const openMode = String(env.SYNC_ALLOW_OPEN || "").toLowerCase() === "true";
+  if (openMode || isLocalDevHostname(url.hostname)) {
+    return null;
+  }
+
+  return syncJson(
+    {
+      ok: false,
+      code: "SYNC_NOT_CONFIGURED",
+      error:
+        "Cloud Sync is locked on public deployments until SYNC_ALLOWED_VAULTS is configured in Cloudflare environment variables.",
+    },
+    503
+  );
+}
+
+async function authenticateSyncRequest(request, env, url) {
+  const originError = checkSameOrigin(request);
+  if (originError) return { errorResponse: originError };
+
+  if (!env.WORKSPACE_SYNC) {
+    return {
+      errorResponse: syncJson(
+        { ok: false, code: "NO_BINDING", error: "WORKSPACE_SYNC Durable Object is not configured." },
+        503
+      ),
+    };
+  }
+
+  const vaultId = (request.headers.get("X-Sync-Vault") || url.searchParams.get("vault") || "")
+    .trim()
+    .toLowerCase();
+  if (!/^[a-f0-9]{16,64}$/.test(vaultId)) {
+    return {
+      errorResponse: syncJson(
+        { ok: false, code: "INVALID_VAULT", error: "Missing or invalid X-Sync-Vault header." },
+        400
+      ),
+    };
+  }
+
+  const authHeader = request.headers.get("Authorization") || "";
+  const authToken = authHeader.toLowerCase().startsWith("bearer ")
+    ? authHeader.slice(7).trim()
+    : "";
+  if (authToken.length < 24 || authToken.length > 128) {
+    return {
+      errorResponse: syncJson(
+        { ok: false, code: "MISSING_AUTH", error: "Missing or invalid Authorization bearer token." },
+        401
+      ),
+    };
+  }
+
+  const authHash = await sha256HexWorker(authToken);
+  const gateErr = checkSyncGate(env, url, vaultId, authHash);
+  if (gateErr) return { errorResponse: gateErr };
+
+  const stub = env.WORKSPACE_SYNC.getByName(vaultId);
+  return { vaultId, authHash, stub };
+}
+
+async function handleSyncRequest(request, env, url) {
+  const path = url.pathname;
+
+  if (path === "/api/sync/info" && request.method === "GET") {
+    const originError = checkSameOrigin(request);
+    if (originError) return originError;
+    const allowed = parseAllowedVaults(env.SYNC_ALLOWED_VAULTS);
+    const openMode = String(env.SYNC_ALLOW_OPEN || "").toLowerCase() === "true";
+    const localDev = isLocalDevHostname(url.hostname);
+    return syncJson({
+      ok: true,
+      available: Boolean(env.WORKSPACE_SYNC),
+      configured: allowed.size > 0 || openMode || localDev,
+      gateLocked: allowed.size > 0,
+      openMode,
+      localDev,
+      r2Enabled: Boolean(env.SYNC_R2),
+    });
+  }
+
+  if (path === "/api/sync/ws" && request.method === "GET") {
+    const originError = checkSameOrigin(request);
+    if (originError) return originError;
+    if (!env.WORKSPACE_SYNC) {
+      return new Response("WORKSPACE_SYNC is not configured", { status: 503 });
+    }
+    const vaultId = (url.searchParams.get("vault") || "").trim().toLowerCase();
+    if (!/^[a-f0-9]{16,64}$/.test(vaultId)) {
+      return new Response("Invalid vault", { status: 400 });
+    }
+    // Enforce vault allowlist at edge before waking any Durable Object
+    const gateErr = checkSyncGate(env, url, vaultId, null);
+    if (gateErr) return gateErr;
+    const stub = env.WORKSPACE_SYNC.getByName(vaultId);
+    return stub.fetch(request);
+  }
+
+  const auth = await authenticateSyncRequest(request, env, url);
+  if (auth.errorResponse) return auth.errorResponse;
+  const { vaultId, authHash, stub } = auth;
+
+  if (path === "/api/sync/status" && request.method === "GET") {
+    const res = await stub.getStatus(authHash);
+    return syncJson(res, res.ok ? 200 : res.status || 500);
+  }
+
+  if (path === "/api/sync/ws-ticket" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const res = await stub.issueWsTicket(authHash, body?.clientId || "");
+    return syncJson(res, res.ok ? 200 : res.status || 500);
+  }
+
+  if (path === "/api/sync/push" && request.method === "POST") {
+    const contentLen = Number(request.headers.get("content-length") || 0);
+    if (contentLen > MAX_SYNC_PUSH_BYTES) {
+      return syncJson({ ok: false, error: "Push payload too large." }, 413);
+    }
+    const raw = await request.text();
+    if (raw.length > MAX_SYNC_PUSH_BYTES) {
+      return syncJson({ ok: false, error: "Push payload too large." }, 413);
+    }
+    let body;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return syncJson({ ok: false, error: "Invalid JSON body." }, 400);
+    }
+    const res = await stub.push(authHash, body);
+    return syncJson(res, res.ok ? 200 : res.status || 500);
+  }
+
+  if (path === "/api/sync/pull" && request.method === "GET") {
+    const since = Number(url.searchParams.get("since") || 0) || 0;
+    const limit = Number(url.searchParams.get("limit") || 1500) || 1500;
+    const res = await stub.pull(authHash, since, limit);
+    return syncJson(res, res.ok ? 200 : res.status || 500);
+  }
+
+  if (path.startsWith("/api/sync/snapshots/") && request.method === "GET") {
+    const boardId = decodeURIComponent(path.slice("/api/sync/snapshots/".length));
+    const res = await stub.listSnapshots(authHash, boardId);
+    return syncJson(res, res.ok ? 200 : res.status || 500);
+  }
+
+  if (path === "/api/sync/blobs/check" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const res = await stub.checkBlobs(authHash, body?.hashes || []);
+    return syncJson(res, res.ok ? 200 : res.status || 500);
+  }
+
+  if (path.startsWith("/api/sync/blobs/")) {
+    const hash = decodeURIComponent(path.slice("/api/sync/blobs/".length)).toLowerCase();
+    if (request.method === "PUT") {
+      const contentLen = Number(request.headers.get("content-length") || 0);
+      if (contentLen > MAX_SYNC_BLOB_BYTES) {
+        return syncJson({ ok: false, error: "Blob exceeds 25 MiB limit." }, 413);
+      }
+      const buf = await request.arrayBuffer();
+      if (buf.byteLength > MAX_SYNC_BLOB_BYTES) {
+        return syncJson({ ok: false, error: "Blob exceeds 25 MiB limit." }, 413);
+      }
+      const res = await stub.putBlob(authHash, vaultId, hash, buf);
+      return syncJson(res, res.ok ? 200 : res.status || 500);
+    }
+    if (request.method === "GET") {
+      const res = await stub.getBlob(authHash, vaultId, hash);
+      if (!res.ok) {
+        return syncJson(res, res.status || 404);
+      }
+      return new Response(res.data, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Cache-Control": "private, max-age=31536000, immutable",
+        },
+      });
+    }
+  }
+
+  return syncJson({ ok: false, error: "Sync endpoint not found." }, 404);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/api/webdav") {
       return handleWebDAVProxy(request);
+    }
+    if (url.pathname === "/api/sync" || url.pathname.startsWith("/api/sync/")) {
+      return handleSyncRequest(request, env, url);
     }
     if (url.pathname === "/api/share" && request.method === "POST") {
       return handleCreateShare(request, env);

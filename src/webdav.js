@@ -6,7 +6,7 @@ import {
 import {
   deleteBoardFromRemote,
   deleteFolderFromRemote,
-  listBoards,
+  listAllBoardMetas,
   listFolders,
   listFolderTombstones,
   listTombstones,
@@ -25,6 +25,7 @@ import {
   normalizeBaseUrl,
   runWebDAVSync,
 } from "./webdavCore";
+import { scheduleCloudSync } from "./cloudSync";
 
 const CONFIG_KEY = "excalidraw-multi:webdav-config";
 const LAST_SYNC_KEY = "excalidraw-multi:webdav-last-sync";
@@ -107,7 +108,7 @@ export function syncWithWebDAV(overrideConfig) {
 
   inFlightSync = runWebDAVSync(config, {
     storage: {
-      listBoards,
+      listBoards: listAllBoardMetas,
       listTombstones,
       listFolders,
       listFolderTombstones,
@@ -154,6 +155,7 @@ function emitAutoSync(event) {
 }
 
 export function scheduleAutoSync(delayMs = 4000) {
+  scheduleCloudSync(Math.min(delayMs, 1200));
   const config = getWebDAVConfig();
   if (!config.enabled || !config.autoSync) return;
   clearTimeout(autoSyncTimer);

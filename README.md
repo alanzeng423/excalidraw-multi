@@ -28,3 +28,6 @@ npm run deploy           # deploy to Cloudflare Workers via cf deploy
 - `CLOUDFLARE_ACCOUNT_ID`: Cloudflare account ID (injected automatically in Cloudflare Workers Builds).
 - `WORKER_DOMAIN`: Custom domain(s), comma-separated (e.g. `draw.example.com`). When omitted, deploys to `*.workers.dev`.
 - `SHARE_KV_ID`: Cloudflare KV namespace ID for storing encrypted read-only share snapshots (`SHARES` binding).
+- `SYNC_ALLOWED_VAULTS`: Recommended for public deployments. Comma-separated `<vaultId>:<authHash>` entries (copied from the Personal Cloud Sync modal) to lock cloud sync writes strictly to your personal vault(s).
+- `SYNC_R2_BUCKET`: Optional Cloudflare R2 bucket name (`SYNC_R2` binding) for offloading encrypted images and imported PDF pages; when omitted, blobs are stored chunked in Durable Object SQLite automatically.
+- `SYNC_ALLOW_OPEN`: Optional (`true`) to allow open multi-vault cloud sync without configuring `SYNC_ALLOWED_VAULTS`.

@@ -8,6 +8,18 @@ export function isBoardVisibleInScope(board, folders, scope) {
   if (!board) return false;
   const activeFolder = scope?.activeFolder ?? "all";
   const q = String(scope?.query || "").trim().toLowerCase();
+  const isTrashed = Boolean(board.trashedAt);
+
+  if (activeFolder === "trash") {
+    if (!isTrashed) return false;
+    if (q) {
+      return (board.title || "").toLowerCase().includes(q);
+    }
+    return true;
+  }
+
+  if (isTrashed) return false;
+
   if (q) {
     return (board.title || "").toLowerCase().includes(q);
   }
@@ -100,6 +112,33 @@ export function formatDeleteBoardsConfirm(targetBoards, isZh) {
   return `${header}\n\n${shown.join("\n")}`;
 }
 
+export function formatTrashBoardsConfirm(targetBoards, isZh) {
+  const list = Array.isArray(targetBoards) ? targetBoards : [];
+  if (list.length === 0) return null;
+
+  const titleOf = (b) => b?.title || (isZh ? "未命名画板" : "Untitled");
+
+  if (list.length === 1) {
+    const t = titleOf(list[0]);
+    return isZh
+      ? `确定将画板「${t}」移入回收站吗？30 天内可随时还原。`
+      : `Move "${t}" to Trash? You can restore it within 30 days.`;
+  }
+
+  const shown = list.slice(0, MAX_CONFIRM_TITLES).map((b) => `· ${titleOf(b)}`);
+  const remaining = list.length - shown.length;
+  if (remaining > 0) {
+    shown.push(
+      isZh ? `…以及其余 ${remaining} 个画板` : `…and ${remaining} more`
+    );
+  }
+
+  const header = isZh
+    ? `确定将选中的 ${list.length} 个画板移入回收站吗？30 天内可随时还原。`
+    : `Move ${list.length} selected boards to Trash? You can restore them within 30 days.`;
+  return `${header}\n\n${shown.join("\n")}`;
+}
+
 /**
  * Coordinates scoped board deletion across confirmation and atomic storage delete.
  * If another tab or sync moves/renames a target while the confirmation dialog is open,
@@ -112,6 +151,7 @@ export async function executeScopedBoardDelete({
   scope,
   isZh = true,
   confirmFn,
+  formatConfirmFn = formatDeleteBoardsConfirm,
   loadSnapshot,
   deleteInScope,
   onSnapshot,
@@ -137,7 +177,7 @@ export async function executeScopedBoardDelete({
       return { deletedIds: [], cancelled: false, staleAborted: attempt > 0 };
     }
 
-    const msg = formatDeleteBoardsConfirm(targets, isZh);
+    const msg = formatConfirmFn(targets, isZh);
     if (!msg || !confirmFn(msg)) {
       return { deletedIds: [], cancelled: true, staleAborted: false };
     }

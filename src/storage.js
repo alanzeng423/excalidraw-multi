@@ -1,6 +1,16 @@
-import { createStore, delMany, get, getMany, keys, set } from "idb-keyval";
+import { createStore, del, delMany, get, getMany, keys, set } from "idb-keyval";
 import { findBoardByRef, isSlugTaken, normalizeBoardSlug } from "./slugCore";
 import { isBoardVisibleInScope } from "./selectionCore";
+import {
+  DEFAULT_MAX_AUTO_SNAPSHOTS,
+  DEFAULT_TRASH_RETENTION_MS,
+  buildRestoredElements,
+  computeElementsSignature,
+  isTrashExpired,
+  pruneSnapshots,
+  reconcileElements,
+  shouldCreateAutoSnapshot,
+} from "./reconcileCore";
 
 const store = createStore("excalidraw-multi", "kv");
 
@@ -9,13 +19,24 @@ export const channel =
     ? new BroadcastChannel("excalidraw-multi")
     : null;
 
+const localListeners = new Set();
+
+export function onStorageEvent(fn) {
+  localListeners.add(fn);
+  return () => localListeners.delete(fn);
+}
+
 const metaKey = (id) => `meta:${id}`;
 const sceneKey = (id) => `scene:${id}`;
 const filesKey = (id) => `files:${id}`;
 const tombstoneKey = (id) => `tombstone:${id}`;
 const folderKey = (id) => `folder:${id}`;
 const folderTombstoneKey = (id) => `folder-tombstone:${id}`;
+const snapIndexKey = (boardId) => `snap-index:${boardId}`;
+const snapDataKey = (boardId, snapId) => `snap-data:${boardId}:${snapId}`;
 const LIBRARY_KEY = "library:items";
+const SYNC_CREDS_KEY = "sync:credentials";
+const SYNC_WATERMARKS_KEY = "sync:watermarks";
 
 export async function loadLibraryData() {
   const saved = await get(LIBRARY_KEY, store);
@@ -45,13 +66,25 @@ export function newId() {
     .slice(0, 10);
 }
 
-export async function listBoards() {
+export async function listAllBoardMetas() {
   const metaKeys = (await keys(store)).filter(
     (k) => typeof k === "string" && k.startsWith("meta:")
   );
   return (await getMany(metaKeys, store))
     .filter(Boolean)
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+
+export async function listBoards() {
+  const all = await listAllBoardMetas();
+  return all.filter((b) => !b.trashedAt);
+}
+
+export async function listTrashedBoards() {
+  const all = await listAllBoardMetas();
+  return all
+    .filter((b) => Boolean(b.trashedAt))
+    .sort((a, b) => (b.trashedAt || 0) - (a.trashedAt || 0));
 }
 
 export async function listTombstones() {
@@ -268,6 +301,7 @@ export async function deleteBoards(ids, scope = null) {
             objectStore.delete(metaKey(id));
             objectStore.delete(sceneKey(id));
             objectStore.delete(filesKey(id));
+            objectStore.delete(snapIndexKey(id));
             objectStore.put({ id, deletedAt }, tombstoneKey(id));
           }
         };
@@ -334,10 +368,190 @@ export async function deleteBoards(ids, scope = null) {
       })
   );
   if (result.deletedIds.length > 0) {
+    cleanupOrphanSnapshotData(result.deletedIds).catch(() => {});
     for (const id of result.deletedIds) notify("deleted", id);
     notify("list");
   }
   return hasScope ? result : result.deletedIds.length;
+}
+
+async function cleanupOrphanSnapshotData(boardIds) {
+  if (!Array.isArray(boardIds) || boardIds.length === 0) return;
+  const prefixes = boardIds.map((id) => `snap-data:${id}:`);
+  const allKeys = await keys(store);
+  const toDel = allKeys.filter(
+    (k) => typeof k === "string" && prefixes.some((p) => k.startsWith(p))
+  );
+  if (toDel.length > 0) {
+    await delMany(toDel, store);
+  }
+}
+
+export async function trashBoards(ids, scope = null) {
+  const uniqueIds = Array.from(new Set((ids || []).filter(Boolean)));
+  const hasScope = Boolean(scope && typeof scope === "object");
+  if (uniqueIds.length === 0) {
+    return hasScope ? { deletedIds: [], skippedIds: [], stale: false } : 0;
+  }
+  const now = Date.now();
+  const result = await store(
+    "readwrite",
+    (objectStore) =>
+      new Promise((resolve, reject) => {
+        let txResult = { deletedIds: [], skippedIds: [], stale: false };
+
+        const commitTrash = (targetIds, skippedIds = [], stale = false, metas = null) => {
+          txResult = { deletedIds: targetIds, skippedIds, stale };
+          if (stale) return;
+          for (const id of targetIds) {
+            const applyTrash = (meta) => {
+              if (!meta || meta.trashedAt) return;
+              const contentUpdatedAt =
+                meta.contentUpdatedAt ?? meta.updatedAt ?? meta.createdAt ?? now;
+              const titleUpdatedAt =
+                meta.titleUpdatedAt ?? meta.updatedAt ?? meta.createdAt ?? now;
+              objectStore.put(
+                {
+                  ...meta,
+                  contentUpdatedAt,
+                  titleUpdatedAt,
+                  trashedAt: now,
+                  trashUpdatedAt: now,
+                },
+                metaKey(id)
+              );
+            };
+            if (metas) {
+              applyTrash(metas.get(id));
+            } else {
+              const req = objectStore.get(metaKey(id));
+              req.onsuccess = () => applyTrash(req.result);
+            }
+          }
+        };
+
+        if (!hasScope) {
+          commitTrash(uniqueIds, [], false, null);
+        } else {
+          const needFolders =
+            !String(scope.query || "").trim() && scope.activeFolder === "unfiled";
+
+          const verifyAndTrash = (folders) => {
+            const metas = new Map();
+            let pending = uniqueIds.length;
+            for (const id of uniqueIds) {
+              const req = objectStore.get(metaKey(id));
+              req.onsuccess = () => {
+                metas.set(id, req.result || null);
+                pending -= 1;
+                if (pending === 0) {
+                  const matchedIds = [];
+                  const skippedIds = [];
+                  for (const cid of uniqueIds) {
+                    const meta = metas.get(cid);
+                    if (meta && isBoardVisibleInScope(meta, folders, scope)) {
+                      matchedIds.push(cid);
+                    } else {
+                      skippedIds.push(cid);
+                    }
+                  }
+                  if (scope.requireAllMatch && skippedIds.length > 0) {
+                    commitTrash([], skippedIds, true, metas);
+                  } else {
+                    commitTrash(matchedIds, skippedIds, false, metas);
+                  }
+                }
+              };
+              req.onerror = () => reject(req.error);
+            }
+          };
+
+          if (needFolders && typeof IDBKeyRange !== "undefined") {
+            const folders = [];
+            const cursorReq = objectStore.openCursor(
+              IDBKeyRange.bound("folder:", "folder:\uffff")
+            );
+            cursorReq.onsuccess = () => {
+              const cursor = cursorReq.result;
+              if (cursor) {
+                if (cursor.value) folders.push(cursor.value);
+                cursor.continue();
+              } else {
+                verifyAndTrash(folders);
+              }
+            };
+            cursorReq.onerror = () => reject(cursorReq.error);
+          } else {
+            verifyAndTrash([]);
+          }
+        }
+
+        objectStore.transaction.oncomplete = () => resolve(txResult);
+        objectStore.transaction.onerror = () =>
+          reject(objectStore.transaction.error);
+      })
+  );
+
+  if (result.deletedIds.length > 0) {
+    for (const id of result.deletedIds) notify("trashed", id);
+    notify("list");
+  }
+  return hasScope ? result : result.deletedIds.length;
+}
+
+export function trashBoard(id) {
+  return trashBoards([id]).then((count) => count > 0);
+}
+
+export async function restoreBoards(ids) {
+  const uniqueIds = Array.from(new Set((ids || []).filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+  const now = Date.now();
+  const count = await store(
+    "readwrite",
+    (objectStore) =>
+      new Promise((resolve, reject) => {
+        let restored = 0;
+        for (const id of uniqueIds) {
+          const req = objectStore.get(metaKey(id));
+          req.onsuccess = () => {
+            if (!req.result || !req.result.trashedAt) return;
+            const next = { ...req.result, trashUpdatedAt: now };
+            delete next.trashedAt;
+            objectStore.put(next, metaKey(id));
+            restored += 1;
+          };
+        }
+        objectStore.transaction.oncomplete = () => resolve(restored);
+        objectStore.transaction.onerror = () =>
+          reject(objectStore.transaction.error);
+      })
+  );
+  if (count > 0) {
+    for (const id of uniqueIds) notify("restored", id);
+    notify("list");
+  }
+  return count;
+}
+
+export function restoreBoard(id) {
+  return restoreBoards([id]).then((count) => count > 0);
+}
+
+export async function emptyTrash() {
+  const trashed = await listTrashedBoards();
+  if (trashed.length === 0) return 0;
+  return deleteBoards(trashed.map((b) => b.id));
+}
+
+export async function purgeExpiredTrash(retentionMs = DEFAULT_TRASH_RETENTION_MS) {
+  const trashed = await listTrashedBoards();
+  const now = Date.now();
+  const expiredIds = trashed
+    .filter((b) => isTrashExpired(b, now, retentionMs))
+    .map((b) => b.id);
+  if (expiredIds.length === 0) return 0;
+  return deleteBoards(expiredIds);
 }
 
 export const getBoardMeta = (id) => get(metaKey(id), store);
@@ -524,12 +738,14 @@ export async function deleteBoard(id) {
         objectStore.delete(metaKey(id));
         objectStore.delete(sceneKey(id));
         objectStore.delete(filesKey(id));
+        objectStore.delete(snapIndexKey(id));
         objectStore.put({ id, deletedAt }, tombstoneKey(id));
         objectStore.transaction.oncomplete = () => resolve();
         objectStore.transaction.onerror = () =>
           reject(objectStore.transaction.error);
       })
   );
+  cleanupOrphanSnapshotData([id]).catch(() => {});
   notify("deleted", id);
 }
 
@@ -578,14 +794,285 @@ export async function deleteBoardFromRemote(id, deletedAt) {
         objectStore.delete(metaKey(id));
         objectStore.delete(sceneKey(id));
         objectStore.delete(filesKey(id));
+        objectStore.delete(snapIndexKey(id));
         objectStore.put({ id, deletedAt }, tombstoneKey(id));
         objectStore.transaction.oncomplete = () => resolve();
         objectStore.transaction.onerror = () =>
           reject(objectStore.transaction.error);
       })
   );
+  cleanupOrphanSnapshotData([id]).catch(() => {});
   notify("deleted", id);
   notify("list", id);
+}
+
+/**
+ * Reconciles incremental remote element updates, optional appState, and newly
+ * downloaded binary files into local IndexedDB without overwriting newer local edits.
+ */
+export async function applyRemoteBoardDelta(
+  boardId,
+  { remoteElements = [], remoteAppState = null, remoteFiles = null } = {}
+) {
+  const { scene: localScene, files: localFiles } = await loadBoard(boardId);
+  const localElements = Array.isArray(localScene?.elements) ? localScene.elements : [];
+
+  const rec = reconcileElements(localElements, remoteElements);
+  const nextAppState = remoteAppState
+    ? { ...(localScene?.appState || {}), ...stripAppState(remoteAppState) }
+    : localScene?.appState || {};
+
+  let filesChanged = false;
+  const mergedFiles = { ...(localFiles || {}) };
+  if (remoteFiles && typeof remoteFiles === "object") {
+    for (const [fid, fObj] of Object.entries(remoteFiles)) {
+      if (fObj && !mergedFiles[fid]) {
+        mergedFiles[fid] = fObj;
+        filesChanged = true;
+      }
+    }
+  }
+
+  if (!rec.changedFromLocal && !remoteAppState && !filesChanged && localScene) {
+    return { changed: false, elements: localElements, files: mergedFiles };
+  }
+
+  const nextScene = {
+    elements: rec.elements,
+    appState: nextAppState,
+  };
+
+  await store(
+    "readwrite",
+    (objectStore) =>
+      new Promise((resolve, reject) => {
+        objectStore.put(nextScene, sceneKey(boardId));
+        if (filesChanged || Object.keys(mergedFiles).length > 0) {
+          objectStore.put(mergedFiles, filesKey(boardId));
+        }
+        objectStore.transaction.oncomplete = () => resolve();
+        objectStore.transaction.onerror = () =>
+          reject(objectStore.transaction.error);
+      })
+  );
+
+  notify("remote-sync", boardId);
+  notify("list", boardId);
+  return {
+    changed: true,
+    elements: rec.elements,
+    appliedRemoteIds: rec.appliedRemoteIds,
+    appState: nextAppState,
+    files: mergedFiles,
+  };
+}
+
+// ─── Board Version History Snapshots ─────────────────────────────────────────
+
+export async function listBoardSnapshots(boardId) {
+  const list = await get(snapIndexKey(boardId), store);
+  if (!Array.isArray(list)) return [];
+  return [...list].sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+}
+
+export async function loadBoardSnapshotData(boardId, snapshotId) {
+  const data = await get(snapDataKey(boardId, snapshotId), store);
+  return data || null;
+}
+
+export async function createBoardSnapshot(
+  boardId,
+  {
+    elements = [],
+    appState = {},
+    label = "",
+    manual = false,
+    force = false,
+    id = null,
+    createdAt = Date.now(),
+  } = {}
+) {
+  const list = await listBoardSnapshots(boardId);
+  const signature = computeElementsSignature(elements);
+  const latest = list[0] || null;
+
+  if (!manual) {
+    const ok = shouldCreateAutoSnapshot({
+      currentSignature: signature,
+      latestSnapshot: latest,
+      now: createdAt,
+      force,
+    });
+    if (!ok) {
+      return { created: false, snapshot: null, prunedIds: [] };
+    }
+  }
+
+  const snapId = id || `snap_${createdAt.toString(36)}_${newId().slice(0, 5)}`;
+  const liveCount = (Array.isArray(elements) ? elements : []).filter(
+    (el) => el && !el.isDeleted
+  ).length;
+
+  const snapMeta = {
+    id: snapId,
+    boardId,
+    createdAt,
+    label: String(label || "").trim().slice(0, 80),
+    manual: Boolean(manual),
+    elementCount: liveCount,
+    signature,
+  };
+
+  const snapPayload = {
+    elements: Array.isArray(elements) ? elements : [],
+    appState: stripAppState(appState || {}),
+  };
+
+  const { kept, prunedIds } = pruneSnapshots(
+    [snapMeta, ...list.filter((s) => s.id !== snapId)],
+    DEFAULT_MAX_AUTO_SNAPSHOTS
+  );
+
+  await store(
+    "readwrite",
+    (objectStore) =>
+      new Promise((resolve, reject) => {
+        objectStore.put(snapPayload, snapDataKey(boardId, snapId));
+        objectStore.put(kept, snapIndexKey(boardId));
+        for (const pid of prunedIds) {
+          objectStore.delete(snapDataKey(boardId, pid));
+        }
+        objectStore.transaction.oncomplete = () => resolve();
+        objectStore.transaction.onerror = () =>
+          reject(objectStore.transaction.error);
+      })
+  );
+
+  notify("snapshots", boardId);
+  return { created: true, snapshot: snapMeta, data: snapPayload, prunedIds };
+}
+
+export async function upsertBoardSnapshotFromRemote(meta, data) {
+  if (!meta?.id || !meta?.boardId || !data) return;
+  const list = await listBoardSnapshots(meta.boardId);
+  const existing = list.find((s) => s.id === meta.id);
+  const nextMeta = {
+    id: meta.id,
+    boardId: meta.boardId,
+    createdAt: Number(meta.createdAt) || Date.now(),
+    label: String(meta.label || ""),
+    manual: Boolean(meta.manual),
+    elementCount: Number(meta.elementCount) || 0,
+    signature: meta.signature || computeElementsSignature(data.elements || []),
+  };
+  const { kept, prunedIds } = pruneSnapshots(
+    [nextMeta, ...list.filter((s) => s.id !== meta.id)],
+    DEFAULT_MAX_AUTO_SNAPSHOTS
+  );
+
+  await store(
+    "readwrite",
+    (objectStore) =>
+      new Promise((resolve, reject) => {
+        objectStore.put(data, snapDataKey(meta.boardId, meta.id));
+        objectStore.put(kept, snapIndexKey(meta.boardId));
+        for (const pid of prunedIds) {
+          objectStore.delete(snapDataKey(meta.boardId, pid));
+        }
+        objectStore.transaction.oncomplete = () => resolve();
+        objectStore.transaction.onerror = () =>
+          reject(objectStore.transaction.error);
+      })
+  );
+
+  if (!existing) notify("snapshots", meta.boardId);
+}
+
+export async function deleteBoardSnapshot(boardId, snapshotId) {
+  const list = await listBoardSnapshots(boardId);
+  const next = list.filter((s) => s.id !== snapshotId);
+  if (next.length === list.length) return false;
+  await store(
+    "readwrite",
+    (objectStore) =>
+      new Promise((resolve, reject) => {
+        objectStore.put(next, snapIndexKey(boardId));
+        objectStore.delete(snapDataKey(boardId, snapshotId));
+        objectStore.transaction.oncomplete = () => resolve();
+        objectStore.transaction.onerror = () =>
+          reject(objectStore.transaction.error);
+      })
+  );
+  notify("snapshots", boardId);
+  return true;
+}
+
+export async function restoreBoardSnapshot(boardId, snapshotId, backupLabel = "Before restore") {
+  const snapData = await loadBoardSnapshotData(boardId, snapshotId);
+  if (!snapData) return null;
+
+  const { scene: currentScene, files: currentFiles } = await loadBoard(boardId);
+  const currentElements = Array.isArray(currentScene?.elements) ? currentScene.elements : [];
+
+  // Save a safety snapshot of the pre-restore state so restore itself is reversible
+  if (currentElements.some((el) => el && !el.isDeleted)) {
+    await createBoardSnapshot(boardId, {
+      elements: currentElements,
+      appState: currentScene?.appState || {},
+      label: backupLabel,
+      manual: false,
+      force: true,
+    });
+  }
+
+  const now = Date.now();
+  const restoredElements = buildRestoredElements(currentElements, snapData.elements || [], now);
+  const nextScene = {
+    elements: restoredElements,
+    appState: {
+      ...(currentScene?.appState || {}),
+      ...stripAppState(snapData.appState || {}),
+    },
+  };
+
+  await saveBoard(boardId, nextScene, currentFiles, true);
+  notify("remote-sync", boardId);
+  return { scene: nextScene, files: currentFiles };
+}
+
+// ─── Cloud Sync Local Credentials & Watermarks (IndexedDB, CryptoKey-safe) ───
+
+export async function loadSyncCredentials() {
+  return (await get(SYNC_CREDS_KEY, store)) || null;
+}
+
+export async function saveSyncCredentials(creds) {
+  await set(SYNC_CREDS_KEY, creds, store);
+  notify("sync-config");
+  return creds;
+}
+
+export async function clearSyncCredentials() {
+  await del(SYNC_CREDS_KEY, store);
+  await del(SYNC_WATERMARKS_KEY, store);
+  notify("sync-config");
+}
+
+export async function loadSyncWatermarks() {
+  const saved = await get(SYNC_WATERMARKS_KEY, store);
+  return (
+    saved || {
+      boards: {},
+      uploadedBlobs: {},
+      fileHashMap: {},
+      entityVersions: {},
+    }
+  );
+}
+
+export async function saveSyncWatermarks(watermarks) {
+  await set(SYNC_WATERMARKS_KEY, watermarks, store);
+  return watermarks;
 }
 
 export async function loadBoard(id) {
@@ -630,8 +1117,14 @@ export function saveBoard(id, scene, files, touch = true) {
 }
 
 function notify(type, id) {
+  const payload = { type, id };
+  for (const fn of localListeners) {
+    try {
+      fn(payload);
+    } catch {}
+  }
   try {
-    channel?.postMessage({ type, id });
+    channel?.postMessage(payload);
   } catch {}
 }
 

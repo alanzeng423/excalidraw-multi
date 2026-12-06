@@ -11,18 +11,31 @@ import {
 import "@excalidraw/excalidraw/index.css";
 import {
   channel,
+  createBoardSnapshot,
   ensureBoard,
   getBoardMeta,
   loadBoard,
   loadLibraryData,
   newId,
+  onStorageEvent,
   renameBoard,
   resolveBoardByRef,
+  restoreBoard,
   saveBoard,
   saveLibraryData,
   stripAppState,
   updateBoardSlug,
 } from "./storage";
+import { reconcileElements } from "./reconcileCore";
+import {
+  getCloudSyncState,
+  initCloudSync,
+  onCloudSyncState,
+  pushBoardSnapshotToCloud,
+  scheduleCloudSync,
+} from "./cloudSync";
+import HistoryModal from "./HistoryModal";
+import CloudSyncModal from "./CloudSyncModal";
 import { getBoardPath, safeDecodeRef } from "./slugCore";
 import SlugModal from "./SlugModal";
 import { isPdfFile } from "./pdfCore";
@@ -158,10 +171,14 @@ function BoardCanvas({ id }) {
   const [status, setStatus] = useState("");
   const [readOnly, setReadOnly] = useState(false);
   const [deleted, setDeleted] = useState(false);
+  const [trashed, setTrashed] = useState(false);
   const [nativeMd, setNativeMd] = useState(() => getNativeMarkdownEnabled());
   const [smartGuides, setSmartGuides] = useState(() => getSmartGuidesEnabled());
   const [langCode, setLangCode] = useState(getSavedLang);
   const [shareOpen, setShareOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [cloudSyncOpen, setCloudSyncOpen] = useState(false);
+  const [cloudSyncState, setCloudSyncState] = useState(() => getCloudSyncState());
   const [agentOpen, setAgentOpen] = useState(false);
   const [agentConfig, setAgentConfig] = useState(() => getBoardAgentConfig(id));
   const [agentStatus, setAgentStatus] = useState("off");
@@ -183,6 +200,11 @@ function BoardCanvas({ id }) {
 
   useEffect(() => {
     return onDefaultFontsChange(setDefaultFonts);
+  }, []);
+
+  useEffect(() => {
+    initCloudSync().catch(() => {});
+    return onCloudSyncState(setCloudSyncState);
   }, []);
 
   const agentModeRef = useRef(agentConfig.mode);
@@ -370,6 +392,7 @@ function BoardCanvas({ id }) {
         const meta = await ensureBoard(id);
         setTitle(meta.title);
         setSlug(meta.slug || "");
+        setTrashed(Boolean(meta.trashedAt));
         document.title = `${meta.title} · Excalidraw`;
         const { scene, files } = await loadBoard(id);
         const defaultLatin = getDefaultLatinFontFamily();
@@ -468,7 +491,20 @@ function BoardCanvas({ id }) {
       return;
     }
     setStatus("已保存");
-    if (pending.touch) scheduleAutoSync(4000);
+    if (pending.touch) {
+      scheduleAutoSync(4000);
+      createBoardSnapshot(id, {
+        elements: pending.scene.elements,
+        appState: pending.scene.appState,
+        manual: false,
+      })
+        .then((snapRes) => {
+          if (snapRes?.created && snapRes.snapshot) {
+            pushBoardSnapshotToCloud(id, snapRes.snapshot, snapRes.data).catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
   }, [id]);
 
   useEffect(() => {
@@ -881,9 +917,9 @@ function BoardCanvas({ id }) {
   }, [flushSave]);
 
   useEffect(() => {
-    if (!channel) return;
-    const onMessage = async ({ data }) => {
-      if (data?.type === "library" && api) {
+    const handleStoragePayload = async (data) => {
+      if (!data) return;
+      if (data.type === "library" && api) {
         const { libraryItems } = await loadLibraryData();
         librarySyncingRef.current = true;
         try {
@@ -895,17 +931,59 @@ function BoardCanvas({ id }) {
         }
         return;
       }
-      if (data?.id !== id) return;
+      if (data.id !== id) return;
       if (data.type === "deleted") {
         setDeleted(true);
+      }
+      if (data.type === "trashed") {
+        setTrashed(true);
+      }
+      if (data.type === "restored") {
+        setTrashed(false);
       }
       if (data.type === "list") {
         const meta = await getBoardMeta(id);
         if (meta) {
           setTitle(meta.title);
           setSlug(meta.slug || "");
+          setTrashed(Boolean(meta.trashedAt));
           document.title = `${meta.title} · Excalidraw`;
         }
+      }
+      if (data.type === "remote-sync" && api) {
+        const { scene, files } = await loadBoard(id);
+        if (!scene) return;
+        const appState = api.getAppState?.() || {};
+        const protectedIds = new Set();
+        if (appState.editingTextElement?.id) protectedIds.add(appState.editingTextElement.id);
+        if (appState.draggingElement?.id) protectedIds.add(appState.draggingElement.id);
+        if (appState.resizingElement?.id) protectedIds.add(appState.resizingElement.id);
+        if (appState.newElement?.id) protectedIds.add(appState.newElement.id);
+
+        const currentEls = api.getSceneElementsIncludingDeleted();
+        const rec = reconcileElements(currentEls, scene.elements || [], {
+          protectedIds: readOnlyRef.current ? null : protectedIds,
+        });
+
+        const newFileObjs = Object.entries(files || {})
+          .filter(([fid, fObj]) => fObj && !fileIdsRef.current.has(fid))
+          .map(([fid, fObj]) => {
+            fileIdsRef.current.add(fid);
+            return fObj;
+          });
+        if (newFileObjs.length > 0) {
+          api.addFiles(newFileObjs);
+        }
+
+        if (rec.changedFromLocal) {
+          for (const el of rec.elements) {
+            if (el?.type === "text") knownTextIdsRef.current.add(el.id);
+          }
+          preloadSceneCjkFonts(rec.elements);
+          versionHashRef.current = hashElements(rec.elements);
+          api.updateScene({ elements: rec.elements });
+        }
+        return;
       }
       if (data.type === "saved" && readOnlyRef.current && api) {
         const { scene, files } = await loadBoard(id);
@@ -915,8 +993,14 @@ function BoardCanvas({ id }) {
         }
       }
     };
-    channel.addEventListener("message", onMessage);
-    return () => channel.removeEventListener("message", onMessage);
+
+    const onChannelMsg = ({ data }) => handleStoragePayload(data);
+    channel?.addEventListener("message", onChannelMsg);
+    const offLocal = onStorageEvent(handleStoragePayload);
+    return () => {
+      channel?.removeEventListener("message", onChannelMsg);
+      offLocal();
+    };
   }, [id, api]);
 
   const handleToggleNativeMd = useCallback(() => {
@@ -1572,6 +1656,30 @@ function BoardCanvas({ id }) {
     navigate("/");
   }, [flushSave, navigate]);
 
+  const handleRestoreFromTrash = useCallback(async () => {
+    await restoreBoard(id);
+    setTrashed(false);
+    scheduleCloudSync(500);
+    scheduleAutoSync(2000);
+  }, [id]);
+
+  const handleSnapshotRestored = useCallback(
+    (scene, files) => {
+      if (!api || !scene) return;
+      if (files && Object.keys(files).length > 0) {
+        api.addFiles(Object.values(files));
+      }
+      const nextEls = scene.elements || [];
+      preloadSceneCjkFonts(nextEls);
+      versionHashRef.current = hashElements(nextEls);
+      api.updateScene({
+        elements: nextEls,
+        appState: stripAppState(scene.appState || {}),
+      });
+    },
+    [api]
+  );
+
   const handleStartEditNoteAnchor = useCallback(() => {
     if (!api || readOnlyRef.current || !noteAnchorState?.id) return;
     const note = api
@@ -1638,6 +1746,7 @@ function BoardCanvas({ id }) {
         defaultFonts={defaultFonts}
         onOpenFontSettings={() => setFontModalOpen(true)}
         onOpenSlugSettings={() => setSlugModalOpen(true)}
+        onOpenHistory={() => setHistoryOpen(true)}
         onSwitchBoard={handleSwitchBoard}
         onGoHome={handleGoHome}
       />
@@ -1652,15 +1761,32 @@ function BoardCanvas({ id }) {
           isDark={isDark}
           isZh={isZh}
         />
-        {(readOnly || deleted) && (
-          <div className={`banner ${deleted ? "danger" : ""}`}>
-            {deleted
-              ? isZh
-                ? "此画板已在其他标签页中被删除，当前修改不会再保存。"
-                : "This board was deleted in another tab; edits will not be saved."
-              : isZh
-                ? "此画板已在另一个标签页中打开，本页为只读（会自动同步显示）。关闭另一个标签页后刷新即可编辑。"
-                : "This board is open in another tab (read-only live mirror). Close the other tab and refresh to edit."}
+        {(readOnly || deleted || trashed) && (
+          <div className={`banner ${deleted ? "danger" : trashed ? "warn" : ""}`}>
+            {deleted ? (
+              isZh
+                ? "此画板已被永久删除，当前修改不会再保存。"
+                : "This board was permanently deleted; edits will not be saved."
+            ) : trashed ? (
+              <>
+                <span>
+                  {isZh
+                    ? "此画板位于回收站中（30 天后将自动永久清理）。"
+                    : "This board is in Trash (auto-deleted after 30 days)."}
+                </span>
+                <button
+                  type="button"
+                  className="banner-action-btn"
+                  onClick={handleRestoreFromTrash}
+                >
+                  {isZh ? "从回收站还原" : "Restore"}
+                </button>
+              </>
+            ) : isZh ? (
+              "此画板已在另一个标签页中打开，本页为只读（会自动同步显示）。关闭另一个标签页后刷新即可编辑。"
+            ) : (
+              "This board is open in another tab (read-only live mirror). Close the other tab and refresh to edit."
+            )}
           </div>
         )}
 
@@ -1831,6 +1957,65 @@ function BoardCanvas({ id }) {
 
             <span className="topbar-divider" aria-hidden="true" />
 
+            {cloudSyncState.enabled && (
+              <button
+                type="button"
+                className={`topbar-btn icon-only cloud-topbar-btn is-${cloudSyncState.status}`}
+                title={
+                  isZh
+                    ? `端到端云同步：${
+                        cloudSyncState.status === "live"
+                          ? "实时已连接"
+                          : cloudSyncState.status === "syncing"
+                            ? "同步中…"
+                            : cloudSyncState.status === "offline"
+                              ? "离线"
+                              : cloudSyncState.status === "error"
+                                ? `异常：${cloudSyncState.error}`
+                                : "连接中…"
+                      }`
+                    : `Cloud Sync: ${cloudSyncState.status}`
+                }
+                aria-label={isZh ? "个人云同步状态" : "Cloud sync status"}
+                onClick={() => setCloudSyncOpen(true)}
+              >
+                <span
+                  className={`agent-btn-dot ${
+                    cloudSyncState.status === "live"
+                      ? "is-ok"
+                      : cloudSyncState.status === "syncing" || cloudSyncState.status === "connecting"
+                        ? "is-busy"
+                        : "is-warn"
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="topbar-btn icon-only"
+              title={isZh ? "版本历史快照" : "Version history"}
+              aria-label={isZh ? "版本历史快照" : "Version history"}
+              onClick={() => setHistoryOpen(true)}
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M12 7v5l3 2" />
+              </svg>
+            </button>
+
             {!readOnly && (
               <button
                 type="button"
@@ -1923,6 +2108,12 @@ function BoardCanvas({ id }) {
               </MainMenu.Item>
               <MainMenu.Item onSelect={() => setSlugModalOpen(true)}>
                 {isZh ? "自定义画板链接 (Slug)…" : "Custom board URL (Slug)…"}
+              </MainMenu.Item>
+              <MainMenu.Item onSelect={() => setHistoryOpen(true)}>
+                {isZh ? "版本历史快照…" : "Version history…"}
+              </MainMenu.Item>
+              <MainMenu.Item onSelect={() => setCloudSyncOpen(true)}>
+                {isZh ? "个人云同步 (E2EE)…" : "Personal Cloud Sync (E2EE)…"}
               </MainMenu.Item>
               <MainMenu.Item onSelect={() => setAgentOpen(true)}>
                 {isZh ? "外部 Agent 联动 (MCP)" : "External Agent Control (MCP)"}
@@ -2033,6 +2224,28 @@ function BoardCanvas({ id }) {
           langCode={langCode}
           dark={api?.getAppState()?.theme === "dark"}
           onClose={() => setShareOpen(false)}
+        />
+      )}
+
+      {historyOpen && (
+        <HistoryModal
+          boardId={id}
+          boardTitle={title}
+          api={api}
+          isZh={isZh}
+          dark={isDark}
+          onRestored={handleSnapshotRestored}
+          onForkedBoard={(newBoardId) => navigate(`/board/${newBoardId}`)}
+          onClose={() => setHistoryOpen(false)}
+        />
+      )}
+
+      {cloudSyncOpen && (
+        <CloudSyncModal
+          syncState={cloudSyncState}
+          isZh={isZh}
+          dark={isDark}
+          onClose={() => setCloudSyncOpen(false)}
         />
       )}
 

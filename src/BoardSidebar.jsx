@@ -5,6 +5,7 @@ import {
   createFolder,
   listBoards,
   listFolders,
+  onStorageEvent,
 } from "./storage";
 import { scheduleAutoSync } from "./webdav";
 import { ENGLISH_FONT_FAMILIES, getCjkFontById } from "./cjkFonts";
@@ -41,6 +42,7 @@ export default function BoardSidebar({
   defaultFonts,
   onOpenFontSettings,
   onOpenSlugSettings,
+  onOpenHistory,
   onSwitchBoard,
   onGoHome,
 }) {
@@ -61,9 +63,15 @@ export default function BoardSidebar({
   useEffect(() => {
     loadDirectory();
     const onMsg = () => loadDirectory();
+    const offLocal = onStorageEvent((evt) => {
+      if (evt?.type === "list" || evt?.type === "deleted" || evt?.type === "trashed" || evt?.type === "restored") {
+        loadDirectory();
+      }
+    });
     channel?.addEventListener("message", onMsg);
     window.addEventListener("focus", onMsg);
     return () => {
+      offLocal();
       channel?.removeEventListener("message", onMsg);
       window.removeEventListener("focus", onMsg);
     };
@@ -679,6 +687,19 @@ export default function BoardSidebar({
                       <span>{isZh ? "自定义链接" : "Custom slug"}</span>
                       <span className="bsb-pref-pill bsb-pref-truncate">
                         {boardSlug ? `/${boardSlug}` : isZh ? "未设置" : "Set…"}
+                      </span>
+                    </button>
+                  )}
+
+                  {onOpenHistory && (
+                    <button
+                      type="button"
+                      className="bsb-pref-row"
+                      onClick={onOpenHistory}
+                    >
+                      <span>{isZh ? "版本历史快照" : "Version history"}</span>
+                      <span className="bsb-pref-pill">
+                        {isZh ? "查看" : "View"}
                       </span>
                     </button>
                   )}
