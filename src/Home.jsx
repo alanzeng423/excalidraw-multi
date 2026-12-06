@@ -53,6 +53,7 @@ import {
   resolveVisibleTargets,
 } from "./selectionCore";
 import CloudSyncModal from "./CloudSyncModal";
+import GlobalSearchModal from "./GlobalSearchModal";
 import FontSettingsModal from "./FontSettingsModal";
 import SlugModal from "./SlugModal";
 import PdfImportModal from "./PdfImportModal";
@@ -506,6 +507,7 @@ export default function Home() {
   const [davConfig, setDavConfig] = useState(() => getWebDAVConfig());
   const [davModalOpen, setDavModalOpen] = useState(false);
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [cloudSyncState, setCloudSyncState] = useState(() => getCloudSyncState());
   const [fontModalOpen, setFontModalOpen] = useState(false);
   const [slugModalBoard, setSlugModalBoard] = useState(null);
@@ -1098,10 +1100,23 @@ export default function Home() {
     };
   }, [ctxMenu, batchMoveOpen]);
 
+  // Global Cmd+K / Ctrl+K shortcut for Cross-Board Full-Text Search
+  useEffect(() => {
+    const onGlobalKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setGlobalSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onGlobalKey);
+    return () => window.removeEventListener("keydown", onGlobalKey);
+  }, []);
+
   // Keyboard shortcuts: Ctrl/Cmd+A (select all), Escape (clear), Delete (batch delete)
   useEffect(() => {
     const onKey = (e) => {
       if (
+        globalSearchOpen ||
         davModalOpen ||
         cloudModalOpen ||
         fontModalOpen ||
@@ -1147,6 +1162,7 @@ export default function Home() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    globalSearchOpen,
     davModalOpen,
     cloudModalOpen,
     fontModalOpen,
@@ -1527,6 +1543,30 @@ export default function Home() {
               <kbd className="search-kbd">/</kbd>
             )}
           </div>
+
+          <button
+            type="button"
+            className="tool-btn gsearch-trigger-btn"
+            title={isZh ? "跨画板全文搜索：检索文本、Markdown、表格与画框 (⌘K / Ctrl+K)" : "Global full-text search across all boards (⌘K / Ctrl+K)"}
+            onClick={() => setGlobalSearchOpen(true)}
+          >
+            <svg
+              width="13.5"
+              height="13.5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+            <span className="tool-label">{isZh ? "全文搜" : "Search"}</span>
+            <kbd className="gsearch-kbd-chip">⌘K</kbd>
+          </button>
 
           <span className="toolbar-divider" aria-hidden="true" />
 
@@ -2996,6 +3036,23 @@ export default function Home() {
           </div>
         );
       })()}
+
+      {globalSearchOpen && (
+        <GlobalSearchModal
+          isZh={isZh}
+          dark={dark}
+          onSelectHit={(hit, indexedBoards) => {
+            const path = getBoardPath(
+              { id: hit.boardId, slug: hit.boardSlug },
+              indexedBoards || boards || []
+            );
+            navigate(path, {
+              state: hit.elementId ? { focusSearchHit: hit } : null,
+            });
+          }}
+          onClose={() => setGlobalSearchOpen(false)}
+        />
+      )}
 
       {cloudModalOpen && (
         <CloudSyncModal

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   Excalidraw,
   MainMenu,
@@ -90,14 +90,17 @@ import {
   createDefaultNoteAnchorSpec,
   enforcePinnedPositions,
   extractBoardOutline,
+  resolveOutlineScrollTarget,
 } from "./outlineCore";
 import {
   extractOrderedFrames,
   moveFrameSlide,
   toggleFrameHiddenInScene,
 } from "./presentationCore";
+import { extractBoardSearchDoc } from "./searchCore";
 import PresentationOverlay from "./PresentationOverlay";
 import PdfExportModal from "./PdfExportModal";
+import GlobalSearchModal from "./GlobalSearchModal";
 
 const LANG_KEY = "excalidraw-multi:lang";
 const SIDEBAR_OPEN_KEY = "excalidraw-multi:board-sidebar-open";
@@ -170,6 +173,7 @@ export default function Board() {
 
 function BoardCanvas({ id }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const [api, setApi] = useState(null);
   const [title, setTitle] = useState("");
   const [slug, setSlug] = useState("");
@@ -185,6 +189,7 @@ function BoardCanvas({ id }) {
   const [shareOpen, setShareOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [cloudSyncOpen, setCloudSyncOpen] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [pdfExportOpen, setPdfExportOpen] = useState(false);
   const [presenting, setPresenting] = useState(false);
   const [presentStartFrameId, setPresentStartFrameId] = useState(null);
@@ -1738,6 +1743,106 @@ function BoardCanvas({ id }) {
     [flushSave, navigate]
   );
 
+  const focusSearchHit = useCallback(
+    (hit) => {
+      if (!api || !hit?.elementId) return false;
+      const target = api
+        .getSceneElements()
+        .find((el) => el && !el.isDeleted && el.id === hit.elementId);
+      if (!target) return false;
+      const scrollTarget =
+        resolveOutlineScrollTarget(
+          {
+            kind: hit.kind === "heading" ? "h1" : hit.kind,
+            lineIndex: hit.lineIndex,
+            x: hit.x,
+            y: hit.y,
+            lineHeight: hit.lineHeight,
+          },
+          target
+        ) || target;
+      api.updateScene({
+        appState: {
+          selectedElementIds: { [target.id]: true },
+        },
+      });
+      api.scrollToContent(scrollTarget, {
+        fitToViewport: false,
+        animate: true,
+        duration: 300,
+      });
+      return true;
+    },
+    [api]
+  );
+
+  // Focus target element when arriving from Cross-Board Global Search (location.state or ?focus=)
+  useEffect(() => {
+    if (!api) return;
+    const stateHit = location.state?.focusSearchHit || null;
+    const qsFocus = new URLSearchParams(location.search || "").get("focus");
+    const targetHit = stateHit || (qsFocus ? { elementId: qsFocus } : null);
+    if (!targetHit?.elementId) return;
+
+    let cancelled = false;
+    let attempts = 0;
+    const tryFocus = () => {
+      if (cancelled) return;
+      if (focusSearchHit(targetHit)) {
+        navigate(location.pathname, { replace: true, state: null });
+        return;
+      }
+      attempts += 1;
+      if (attempts < 25) {
+        setTimeout(tryFocus, 80);
+      }
+    };
+    const timer = setTimeout(tryFocus, 60);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [api, location.state, location.search, location.pathname, focusSearchHit, navigate]);
+
+  const handleSelectGlobalSearchHit = useCallback(
+    async (hit, indexedBoards) => {
+      if (!hit) return;
+      if (hit.boardId === id) {
+        if (hit.elementId) focusSearchHit(hit);
+        return;
+      }
+      await flushSave();
+      const path = getBoardPath(
+        { id: hit.boardId, slug: hit.boardSlug },
+        indexedBoards || null
+      );
+      navigate(path, {
+        state: hit.elementId ? { focusSearchHit: hit } : null,
+      });
+    },
+    [id, focusSearchHit, flushSave, navigate]
+  );
+
+  // Global Cmd+K / Ctrl+K shortcut for Cross-Board Full-Text Search
+  useEffect(() => {
+    const onGlobalKey = (e) => {
+      if (presentingRef.current) return;
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        const tag = document.activeElement?.tagName;
+        const isEditable =
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          document.activeElement?.isContentEditable;
+        if (isEditable && !globalSearchOpen) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setGlobalSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onGlobalKey, true);
+    return () => window.removeEventListener("keydown", onGlobalKey, true);
+  }, [globalSearchOpen]);
+
   const handleSaveSlug = useCallback(
     async (nextSlug) => {
       const res = await updateBoardSlug(id, nextSlug);
@@ -1858,6 +1963,7 @@ function BoardCanvas({ id }) {
           onOpenPdfExport={() => setPdfExportOpen(true)}
           onMoveFrameSlide={handleMoveFrameSlide}
           onToggleFrameHidden={handleToggleFrameHidden}
+          onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
           onSwitchBoard={handleSwitchBoard}
           onGoHome={handleGoHome}
         />
@@ -2133,6 +2239,29 @@ function BoardCanvas({ id }) {
             <button
               type="button"
               className="topbar-btn icon-only"
+              title={isZh ? "跨画板全文搜索 (⌘K / Ctrl+K)" : "Global full-text search (⌘K / Ctrl+K)"}
+              aria-label={isZh ? "跨画板全文搜索" : "Global full-text search"}
+              onClick={() => setGlobalSearchOpen(true)}
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.5-3.5" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              className="topbar-btn icon-only"
               title={isZh ? "版本历史快照" : "Version history"}
               aria-label={isZh ? "版本历史快照" : "Version history"}
               onClick={() => setHistoryOpen(true)}
@@ -2258,6 +2387,9 @@ function BoardCanvas({ id }) {
               </MainMenu.Item>
             </>
           )}
+          <MainMenu.Item onSelect={() => setGlobalSearchOpen(true)}>
+            {isZh ? "跨画板全文搜索 (⌘K / Ctrl+K)" : "Global full-text search (⌘K / Ctrl+K)"}
+          </MainMenu.Item>
           <MainMenu.Item onSelect={() => handleStartPresentation(null)}>
             {isZh
               ? `演示模式 · Frame 幻灯片${visibleSlideCount > 0 ? ` (${visibleSlideCount} 页)` : ""} (Alt+P)`
@@ -2321,6 +2453,24 @@ function BoardCanvas({ id }) {
           onToggleFrameHidden={handleToggleFrameHidden}
           onOpenPdfExport={() => setPdfExportOpen(true)}
           onExit={handleExitPresentation}
+        />
+      )}
+
+      {globalSearchOpen && (
+        <GlobalSearchModal
+          isZh={isZh}
+          dark={isDark}
+          activeBoardId={id}
+          liveBoardDoc={
+            api
+              ? extractBoardSearchDoc(
+                  { id, title: title || "Untitled", slug, updatedAt: Date.now() },
+                  { elements: api.getSceneElements() }
+                )
+              : null
+          }
+          onSelectHit={handleSelectGlobalSearchHit}
+          onClose={() => setGlobalSearchOpen(false)}
         />
       )}
 

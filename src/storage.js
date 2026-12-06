@@ -1,6 +1,7 @@
 import { createStore, del, delMany, get, getMany, keys, set } from "idb-keyval";
 import { findBoardByRef, isSlugTaken, normalizeBoardSlug } from "./slugCore";
 import { isBoardVisibleInScope } from "./selectionCore";
+import { extractBoardSearchDoc } from "./searchCore";
 import {
   DEFAULT_MAX_AUTO_SNAPSHOTS,
   DEFAULT_TRASH_RETENTION_MS,
@@ -34,6 +35,7 @@ const folderKey = (id) => `folder:${id}`;
 const folderTombstoneKey = (id) => `folder-tombstone:${id}`;
 const snapIndexKey = (boardId) => `snap-index:${boardId}`;
 const snapDataKey = (boardId, snapId) => `snap-data:${boardId}:${snapId}`;
+const searchIndexKey = (boardId) => `search-index:${boardId}`;
 const LIBRARY_KEY = "library:items";
 const SYNC_CREDS_KEY = "sync:credentials";
 const SYNC_WATERMARKS_KEY = "sync:watermarks";
@@ -302,6 +304,7 @@ export async function deleteBoards(ids, scope = null) {
             objectStore.delete(sceneKey(id));
             objectStore.delete(filesKey(id));
             objectStore.delete(snapIndexKey(id));
+            objectStore.delete(searchIndexKey(id));
             objectStore.put({ id, deletedAt }, tombstoneKey(id));
           }
         };
@@ -661,7 +664,10 @@ export async function createBoardWithData(
       new Promise((resolve, reject) => {
         objectStore.put(meta, metaKey(id));
         objectStore.delete(tombstoneKey(id));
-        if (scene) objectStore.put(scene, sceneKey(id));
+        if (scene) {
+          objectStore.put(scene, sceneKey(id));
+          objectStore.put(extractBoardSearchDoc(meta, scene), searchIndexKey(id));
+        }
         if (files && Object.keys(files).length > 0) {
           objectStore.put(files, filesKey(id));
         }
@@ -739,6 +745,7 @@ export async function deleteBoard(id) {
         objectStore.delete(sceneKey(id));
         objectStore.delete(filesKey(id));
         objectStore.delete(snapIndexKey(id));
+        objectStore.delete(searchIndexKey(id));
         objectStore.put({ id, deletedAt }, tombstoneKey(id));
         objectStore.transaction.oncomplete = () => resolve();
         objectStore.transaction.onerror = () =>
@@ -771,7 +778,10 @@ export async function upsertBoardFromRemote(meta, scene, files) {
       new Promise((resolve, reject) => {
         objectStore.put(meta, metaKey(meta.id));
         objectStore.delete(tombstoneKey(meta.id));
-        if (scene) objectStore.put(scene, sceneKey(meta.id));
+        if (scene) {
+          objectStore.put(scene, sceneKey(meta.id));
+          objectStore.put(extractBoardSearchDoc(meta, scene), searchIndexKey(meta.id));
+        }
         if (files && Object.keys(files).length > 0) {
           objectStore.put(files, filesKey(meta.id));
         } else {
@@ -795,6 +805,7 @@ export async function deleteBoardFromRemote(id, deletedAt) {
         objectStore.delete(sceneKey(id));
         objectStore.delete(filesKey(id));
         objectStore.delete(snapIndexKey(id));
+        objectStore.delete(searchIndexKey(id));
         objectStore.put({ id, deletedAt }, tombstoneKey(id));
         objectStore.transaction.oncomplete = () => resolve();
         objectStore.transaction.onerror = () =>
@@ -842,11 +853,15 @@ export async function applyRemoteBoardDelta(
     appState: nextAppState,
   };
 
+  const boardMeta = (await get(metaKey(boardId), store)) || { id: boardId };
+  const searchDoc = extractBoardSearchDoc(boardMeta, nextScene);
+
   await store(
     "readwrite",
     (objectStore) =>
       new Promise((resolve, reject) => {
         objectStore.put(nextScene, sceneKey(boardId));
+        objectStore.put(searchDoc, searchIndexKey(boardId));
         if (filesChanged || Object.keys(mergedFiles).length > 0) {
           objectStore.put(mergedFiles, filesKey(boardId));
         }
@@ -1088,21 +1103,21 @@ export function saveBoard(id, scene, files, touch = true) {
         const req = objectStore.get(metaKey(id));
         req.onsuccess = () => {
           if (!req.result) return resolve(false);
+          let nextMeta = req.result;
           if (touch) {
             const now = Date.now();
             const titleUpdatedAt =
               req.result.titleUpdatedAt ?? req.result.updatedAt ?? req.result.createdAt ?? now;
-            objectStore.put(
-              {
-                ...req.result,
-                updatedAt: now,
-                contentUpdatedAt: now,
-                titleUpdatedAt,
-              },
-              metaKey(id)
-            );
+            nextMeta = {
+              ...req.result,
+              updatedAt: now,
+              contentUpdatedAt: now,
+              titleUpdatedAt,
+            };
+            objectStore.put(nextMeta, metaKey(id));
           }
           objectStore.put(scene, sceneKey(id));
+          objectStore.put(extractBoardSearchDoc(nextMeta, scene), searchIndexKey(id));
           if (files) {
             objectStore.put(files, filesKey(id));
           }
@@ -1114,6 +1129,77 @@ export function saveBoard(id, scene, files, touch = true) {
     if (saved) notify("saved", id);
     return saved;
   });
+}
+
+/**
+ * Loads full-text search documents for all active (non-trashed) boards.
+ * Automatically backfills any unindexed or stale pre-existing boards on demand.
+ */
+export async function loadWorkspaceSearchIndex() {
+  const [boards, folders] = await Promise.all([listBoards(), listFolders()]);
+  if (boards.length === 0) {
+    return { docs: [], boards, folders };
+  }
+
+  const cached = await getMany(
+    boards.map((b) => searchIndexKey(b.id)),
+    store
+  );
+
+  const missingBoards = [];
+  const docById = new Map();
+
+  for (let i = 0; i < boards.length; i += 1) {
+    const meta = boards[i];
+    const doc = cached[i];
+    const stale =
+      !doc ||
+      !Array.isArray(doc.items) ||
+      (Number(doc.indexedAt) || 0) < (Number(meta.contentUpdatedAt) || 0);
+    if (stale) {
+      missingBoards.push(meta);
+    } else {
+      docById.set(meta.id, {
+        ...doc,
+        title: meta.title || "Untitled",
+        slug: meta.slug || "",
+        folderId: meta.folderId || null,
+        updatedAt: Number(meta.updatedAt) || 0,
+      });
+    }
+  }
+
+  if (missingBoards.length > 0) {
+    const scenes = await getMany(
+      missingBoards.map((b) => sceneKey(b.id)),
+      store
+    );
+    const toPersist = [];
+    for (let i = 0; i < missingBoards.length; i += 1) {
+      const meta = missingBoards[i];
+      const scene = scenes[i] || null;
+      const built = extractBoardSearchDoc(meta, scene);
+      docById.set(meta.id, built);
+      toPersist.push([searchIndexKey(meta.id), built]);
+    }
+    if (toPersist.length > 0) {
+      await store(
+        "readwrite",
+        (objectStore) =>
+          new Promise((resolve, reject) => {
+            for (const [k, v] of toPersist) {
+              objectStore.put(v, k);
+            }
+            objectStore.transaction.oncomplete = () => resolve();
+            objectStore.transaction.onerror = () =>
+              reject(objectStore.transaction.error);
+          })
+      ).catch(() => {});
+    }
+  }
+
+  const docs = boards.map((b) => docById.get(b.id)).filter(Boolean);
+  return { docs, boards, folders };
 }
 
 function notify(type, id) {
