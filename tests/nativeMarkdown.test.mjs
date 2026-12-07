@@ -4,8 +4,11 @@ import {
   balanceWrappedLines,
   formatOrderedMarker,
   getOrderedPrefixEm,
+  measureBlockWidth,
+  measureLineWidth,
   parseInlineSpans,
   parseMarkdownLine,
+  wrapMarkdownText,
 } from "../src/nativeMarkdown.js";
 
 test("Bug #3 regression: wrapped bold opening at line end never produces stray ****", () => {
@@ -114,4 +117,94 @@ test("Bug #1 & Feature #3: ordered prefix em matches Canvas 1.25em base and wide
   assert.equal(parsed.indent, 2);
   assert.equal(parsed.orderNum, 3);
   assert.equal(formatOrderedMarker(parsed.orderNum, parsed.indent), "iii.");
+});
+
+function createMockMeasureCtx() {
+  return {
+    font: "20px Excalifont",
+    measureText(str) {
+      const m = String(this.font || "").match(/(\d+(?:\.\d+)?)px/);
+      const fs = m ? parseFloat(m[1]) : 20;
+      let width = 0;
+      for (const ch of String(str || "")) {
+        if (/[\u4e00-\u9fff]/.test(ch)) width += fs;
+        else if (ch === " ") width += fs * 0.35;
+        else width += fs * 0.58;
+      }
+      return { width };
+    },
+  };
+}
+
+test("Inline color/highlight tags never trigger code-block width inflation or split mid-tag on wrap", () => {
+  const ctx = createMockMeasureCtx();
+  const fontStr = "20px Excalifont, Xiaolai, sans-serif";
+
+  // 1. Single-character measurement must NEVER add +82px for `{`, `}`, `=`
+  assert.ok(measureLineWidth(ctx, "{", fontStr, false) < 20);
+  assert.ok(measureLineWidth(ctx, "}", fontStr, false) < 20);
+  assert.ok(measureLineWidth(ctx, "=", fontStr, false) < 20);
+
+  // 2. Color/highlight tags measure strictly by visible content width
+  const plainGoodW = measureLineWidth(ctx, "Good", fontStr, false);
+  const greenGoodW = measureLineWidth(ctx, "{c:green}Good{/c}", fontStr, false);
+  assert.equal(greenGoodW, plainGoodW);
+
+  // 3. Exact screenshot repro: oval inner width ~140px with `{c:green}Good{/c}\nAfter played CS2 with Friends`
+  const ovalText = "{c:green}Good{/c}\nAfter played CS2 with Friends";
+  const wrappedOval = wrapMarkdownText(ctx, ovalText, fontStr, 145, false);
+  const ovalLines = wrappedOval.split("\n");
+  assert.equal(ovalLines[0], "{c:green}Good{/c}");
+  assert.equal(ovalLines.length, 4); // Good / After played / CS2 with / Friends
+  const goodSpans = parseInlineSpans(ovalLines[0]);
+  assert.equal(goodSpans.length, 1);
+  assert.equal(goodSpans[0].text, "Good");
+  assert.equal(goodSpans[0].color, "#2f9e44");
+
+  // 4. Long colored English text wraps cleanly at word boundaries without ever breaking `{c:green}` or `{/c}`
+  const longColored = "{c:green}Good morning everyone{/c}";
+  const wrappedLong = wrapMarkdownText(ctx, longColored, fontStr, 110, false);
+  const longLines = wrappedLong.split("\n");
+  assert.ok(longLines.length >= 2);
+  const balancedLong = balanceWrappedLines(longLines);
+  for (const l of balancedLong) {
+    const spans = parseInlineSpans(l);
+    assert.equal(spans.some((s) => s.text.includes("{") || s.text.includes("}")), false);
+    assert.ok(spans.every((s) => s.color === "#2f9e44"));
+  }
+  assert.equal(
+    balancedLong.map((l) => parseInlineSpans(l).map((s) => s.text).join("")).join(" "),
+    "Good morning everyone"
+  );
+
+  // 5. Long unbroken word inside `{c:red}...{/c}` breaks visible chars only, preserving atomic tags
+  const longWord = "{c:red}Supercalifragilistic{/c}";
+  const wrappedWord = wrapMarkdownText(ctx, longWord, fontStr, 100, false);
+  const balancedWord = balanceWrappedLines(wrappedWord.split("\n"));
+  assert.ok(balancedWord.length >= 2);
+  for (const l of balancedWord) {
+    const spans = parseInlineSpans(l);
+    assert.equal(spans.some((s) => s.text.includes("{") || s.text.includes("}")), false);
+    assert.ok(spans.every((s) => s.color === "#e03131"));
+  }
+  assert.equal(
+    balancedWord.map((l) => parseInlineSpans(l).map((s) => s.text).join("")).join(""),
+    "Supercalifragilistic"
+  );
+
+  // 6. CJK text inside `{bg:yellow}...{/bg}` wraps smoothly per character without breaking tags
+  const cjkHl = "{bg:yellow}今天和朋友一起打游戏很开心{/bg}";
+  const wrappedCjk = wrapMarkdownText(ctx, cjkHl, fontStr, 110, false);
+  const balancedCjk = balanceWrappedLines(wrappedCjk.split("\n"));
+  assert.ok(balancedCjk.length >= 2);
+  for (const l of balancedCjk) {
+    const spans = parseInlineSpans(l);
+    assert.equal(spans.some((s) => s.text.includes("{") || s.text.includes("}")), false);
+    assert.ok(spans.every((s) => Boolean(s.highlight)));
+  }
+
+  // 7. Real fenced code blocks still get full code-card width via measureBlockWidth
+  const codeLines = ["```js", "const x = { a: 1 };", "```"];
+  const blockW = measureBlockWidth(ctx, codeLines, fontStr, false);
+  assert.ok(blockW >= 220);
 });

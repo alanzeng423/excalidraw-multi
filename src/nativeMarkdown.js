@@ -1033,9 +1033,15 @@ function measureParsedLine(ctx, parsed, baseFontSize, fontFamily) {
   };
 }
 
-function measureLineWidth(ctx, line, fontStr, isTestEnv) {
+export function measureLineWidth(ctx, line, fontStr, isTestEnv) {
   const { fontSize, fontFamily } = parseFontString(fontStr);
   const s = String(line ?? "");
+  // Single-character fast path (used heavily by Excalidraw's character width cache $n)
+  if (s.length <= 1) {
+    ctx.font = buildCtxFont(fontSize, fontFamily, {});
+    const w = ctx.measureText(s).width;
+    return isTestEnv ? w * 10 : w;
+  }
   if (/^\s*```/.test(s)) {
     const minW = Math.max(220, fontSize * 11);
     return isTestEnv ? minW * 10 : minW;
@@ -1055,20 +1061,36 @@ function measureLineWidth(ctx, line, fontStr, isTestEnv) {
   }
   const parsed = parseMarkdownLine(s);
   const { totalWidth } = measureParsedLine(ctx, parsed, fontSize, fontFamily);
-  // Ensure code lines inside fenced blocks never clip horizontally in PNG/SVG export
-  let finalW = totalWidth;
-  if (/[{};=<>]|\/\/|^\s{2,}/.test(s)) {
-    const codeFontSize = Math.max(11, fontSize * 0.84);
-    ctx.font = `600 ${codeFontSize}px ${CODE_FONT}`;
-    const codeW = ctx.measureText(s).width + 82;
-    if (codeW > finalW) finalW = codeW;
-  }
-  return isTestEnv ? finalW * 10 : finalW;
+  return isTestEnv ? totalWidth * 10 : totalWidth;
 }
 
-function measureBlockHeight(lines, fontSize, lineHeight) {
+export function measureBlockWidth(ctx, lines, fontStr, isTestEnv) {
+  const { fontSize, fontFamily } = parseFontString(fontStr);
+  const balanced = balanceWrappedLines(lines);
+  const blocks = parseMarkdownBlocks(balanced);
+  const baseLinePx = fontSize * 1.25;
+  let maxW = 0;
+
+  for (const block of blocks) {
+    if (block.type === "codeblock") {
+      const cm = measureCodeBlock(ctx, block, fontSize);
+      if (cm.totalWidth > maxW) maxW = cm.totalWidth;
+    } else if (block.type === "table") {
+      const tm = measureMarkdownTable(ctx, block, fontSize, fontFamily, baseLinePx);
+      if (tm.totalWidth > maxW) maxW = tm.totalWidth;
+    } else {
+      const m = measureParsedLine(ctx, block.parsed, fontSize, fontFamily);
+      if (m.totalWidth > maxW) maxW = m.totalWidth;
+    }
+  }
+
+  return isTestEnv ? maxW * 10 : maxW;
+}
+
+export function measureBlockHeight(lines, fontSize, lineHeight) {
   const baseLinePx = fontSize * lineHeight;
-  const blocks = parseMarkdownBlocks(lines);
+  const balanced = balanceWrappedLines(lines);
+  const blocks = parseMarkdownBlocks(balanced);
   let total = 0;
   for (const block of blocks) {
     if (block.type === "codeblock") {
@@ -1083,6 +1105,614 @@ function measureBlockHeight(lines, fontSize, lineHeight) {
     }
   }
   return total;
+}
+
+const WRAP_UNIT_RE =
+  /\s+|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}][。．，、；：？！）》」』】〉!?,.;:]*|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+
+function tokenizeInlineForWrap(input, baseStyle = {}) {
+  const tokens = [];
+  let i = 0;
+  const len = input.length;
+
+  const pushText = (raw, visible, style) => {
+    if (!raw) return;
+    tokens.push({
+      kind: "text",
+      raw,
+      visible,
+      style: {
+        bold: Boolean(baseStyle.bold || style.bold),
+        italic: Boolean(baseStyle.italic || style.italic),
+        strike: Boolean(baseStyle.strike || style.strike),
+        code: Boolean(baseStyle.code || style.code),
+        color: style.color ?? baseStyle.color ?? null,
+        highlight: style.highlight ?? baseStyle.highlight ?? null,
+      },
+    });
+  };
+
+  while (i < len) {
+    const ch = input[i];
+
+    // 1. Escaped markdown/tag punctuation (keep backslash glued to escaped char)
+    if (ch === "\\" && i + 1 < len && /[\\*_~=`#>\-\[\]{}]/.test(input[i + 1])) {
+      pushText(input.slice(i, i + 2), input[i + 1], {});
+      i += 2;
+      continue;
+    }
+
+    // 2. Inline code `...` (keep backticks intact around code content)
+    if (ch === "`") {
+      const end = input.indexOf("`", i + 1);
+      if (end > i + 1) {
+        const inner = input.slice(i + 1, end);
+        tokens.push({ kind: "open", raw: "`" });
+        pushText(inner, inner, { code: true });
+        tokens.push({ kind: "close", raw: "`" });
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // 3. Inline color {c:...}...{/c} or {color:...}...{/color}
+    if (ch === "{") {
+      const colorOpen = input
+        .slice(i)
+        .match(/^\{(c|color):([a-zA-Z]+|#[0-9a-fA-F]{3,8})\}/);
+      if (colorOpen) {
+        const tag = colorOpen[1];
+        const resolved = resolveTextColor(colorOpen[2]);
+        if (resolved) {
+          const openLen = colorOpen[0].length;
+          const closeTag = `{/${tag}}`;
+          const openRe = new RegExp(
+            `\\{${tag}:(?:[a-zA-Z]+|#[0-9a-fA-F]{3,8})\\}`
+          );
+          const end = findMatchingTagClose(input, i + openLen, openRe, closeTag);
+          if (end >= i + openLen) {
+            tokens.push({ kind: "open", raw: colorOpen[0] });
+            tokens.push(
+              ...tokenizeInlineForWrap(input.slice(i + openLen, end), {
+                ...baseStyle,
+                color: resolved,
+              })
+            );
+            tokens.push({ kind: "close", raw: closeTag });
+            i = end + closeTag.length;
+            continue;
+          }
+        }
+      }
+
+      // 4. Inline highlight {bg:...}...{/bg} or {hl:...}...{/hl}
+      const bgOpen = input
+        .slice(i)
+        .match(/^\{(bg|hl):([a-zA-Z]+|#[0-9a-fA-F]{3,8})\}/);
+      if (bgOpen) {
+        const tag = bgOpen[1];
+        const resolved = resolveHighlightColor(bgOpen[2]);
+        if (resolved) {
+          const openLen = bgOpen[0].length;
+          const closeTag = `{/${tag}}`;
+          const openRe = new RegExp(
+            `\\{${tag}:(?:[a-zA-Z]+|#[0-9a-fA-F]{3,8})\\}`
+          );
+          const end = findMatchingTagClose(input, i + openLen, openRe, closeTag);
+          if (end >= i + openLen) {
+            tokens.push({ kind: "open", raw: bgOpen[0] });
+            tokens.push(
+              ...tokenizeInlineForWrap(input.slice(i + openLen, end), {
+                ...baseStyle,
+                highlight: resolved,
+              })
+            );
+            tokens.push({ kind: "close", raw: closeTag });
+            i = end + closeTag.length;
+            continue;
+          }
+        }
+      }
+    }
+
+    // 5. Bold + Italic ***...***
+    if (input.startsWith("***", i) && i + 3 < len && !/\s/.test(input[i + 3])) {
+      const end = input.indexOf("***", i + 3);
+      if (end > i + 3 && !/\s/.test(input[end - 1])) {
+        tokens.push({ kind: "open", raw: "***" });
+        tokens.push(
+          ...tokenizeInlineForWrap(input.slice(i + 3, end), {
+            ...baseStyle,
+            bold: true,
+            italic: true,
+          })
+        );
+        tokens.push({ kind: "close", raw: "***" });
+        i = end + 3;
+        continue;
+      }
+    }
+
+    // 6. Bold **...**
+    if (input.startsWith("**", i) && i + 2 < len && !/\s/.test(input[i + 2])) {
+      const end = input.indexOf("**", i + 2);
+      if (end > i + 2 && !/\s/.test(input[end - 1])) {
+        tokens.push({ kind: "open", raw: "**" });
+        tokens.push(
+          ...tokenizeInlineForWrap(input.slice(i + 2, end), {
+            ...baseStyle,
+            bold: true,
+          })
+        );
+        tokens.push({ kind: "close", raw: "**" });
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // 7. Strikethrough ~~...~~
+    if (input.startsWith("~~", i) && i + 2 < len && !/\s/.test(input[i + 2])) {
+      const end = input.indexOf("~~", i + 2);
+      if (end > i + 2 && !/\s/.test(input[end - 1])) {
+        tokens.push({ kind: "open", raw: "~~" });
+        tokens.push(
+          ...tokenizeInlineForWrap(input.slice(i + 2, end), {
+            ...baseStyle,
+            strike: true,
+          })
+        );
+        tokens.push({ kind: "close", raw: "~~" });
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // 8. Yellow highlight ==...==
+    if (input.startsWith("==", i) && i + 2 < len && !/\s/.test(input[i + 2])) {
+      const end = input.indexOf("==", i + 2);
+      if (end > i + 2 && !/\s/.test(input[end - 1])) {
+        tokens.push({ kind: "open", raw: "==" });
+        tokens.push(
+          ...tokenizeInlineForWrap(input.slice(i + 2, end), {
+            ...baseStyle,
+            highlight: HIGHLIGHT_COLOR_MAP.yellow,
+          })
+        );
+        tokens.push({ kind: "close", raw: "==" });
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // 9. Italic *...*
+    if (
+      ch === "*" &&
+      input[i + 1] !== "*" &&
+      i + 1 < len &&
+      !/\s/.test(input[i + 1])
+    ) {
+      let end = -1;
+      let search = i + 1;
+      while (search < len) {
+        const idx = input.indexOf("*", search);
+        if (idx === -1) break;
+        if (
+          input[idx - 1] !== "\\" &&
+          input[idx - 1] !== "*" &&
+          input[idx + 1] !== "*" &&
+          !/\s/.test(input[idx - 1])
+        ) {
+          end = idx;
+          break;
+        }
+        search = idx + 1;
+      }
+      if (end > i + 1) {
+        tokens.push({ kind: "open", raw: "*" });
+        tokens.push(
+          ...tokenizeInlineForWrap(input.slice(i + 1, end), {
+            ...baseStyle,
+            italic: true,
+          })
+        );
+        tokens.push({ kind: "close", raw: "*" });
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // Batch plain characters until the next potential syntax trigger
+    let j = i + 1;
+    while (
+      j < len &&
+      input[j] !== "\\" &&
+      input[j] !== "`" &&
+      input[j] !== "{" &&
+      input[j] !== "*" &&
+      input[j] !== "~" &&
+      input[j] !== "="
+    ) {
+      j += 1;
+    }
+    const chunk = input.slice(i, j);
+    pushText(chunk, chunk, {});
+    i = j;
+  }
+
+  return tokens;
+}
+
+function splitParagraphPrefixForWrap(para) {
+  const escBlock = para.match(/^\\([#>\-*]\s.*)$/);
+  if (escBlock) {
+    return {
+      prefixRaw: "\\",
+      bodyRaw: escBlock[1],
+      scale: 1,
+      baseStyle: {},
+      prefixWidthMeta: { indent: 0, prefixType: null },
+    };
+  }
+  const heading = para.match(/^(#{1,3}\s+)(.*)$/);
+  if (heading) {
+    const level = heading[1].trim().length;
+    return {
+      prefixRaw: heading[1],
+      bodyRaw: heading[2],
+      scale: HEADING_SCALES[level] || 1.1,
+      baseStyle: { bold: true },
+      prefixWidthMeta: { indent: 0, prefixType: null },
+    };
+  }
+  const quote = para.match(/^(>\s?)(.*)$/);
+  if (quote) {
+    return {
+      prefixRaw: quote[1],
+      bodyRaw: quote[2],
+      scale: 1,
+      baseStyle: {},
+      prefixWidthMeta: { indent: 0, prefixType: "quote" },
+    };
+  }
+  const task = para.match(/^(\s*[-*+]\s+\[([ xX])\]\s+)(.*)$/);
+  if (task) {
+    const leadWs = task[1].match(/^(\s*)/)?.[1] || "";
+    return {
+      prefixRaw: task[1],
+      bodyRaw: task[3],
+      scale: 1,
+      baseStyle: {},
+      prefixWidthMeta: {
+        indent: computeIndentLevel(leadWs),
+        prefixType: task[2] === " " ? "task-unchecked" : "task-checked",
+      },
+    };
+  }
+  const bullet = para.match(/^(\s*[-*+]\s+)(.*)$/);
+  if (bullet) {
+    const leadWs = bullet[1].match(/^(\s*)/)?.[1] || "";
+    return {
+      prefixRaw: bullet[1],
+      bodyRaw: bullet[2],
+      scale: 1,
+      baseStyle: {},
+      prefixWidthMeta: {
+        indent: computeIndentLevel(leadWs),
+        prefixType: "bullet",
+      },
+    };
+  }
+  const ordered = para.match(/^(\s*)(\d+)(\.\s+)(.*)$/);
+  if (ordered) {
+    return {
+      prefixRaw: `${ordered[1]}${ordered[2]}${ordered[3]}`,
+      bodyRaw: ordered[4],
+      scale: 1,
+      baseStyle: {},
+      prefixWidthMeta: {
+        indent: computeIndentLevel(ordered[1]),
+        orderNum: Math.max(1, parseInt(ordered[2], 10) || 1),
+        prefixType: "ordered",
+      },
+    };
+  }
+  return {
+    prefixRaw: "",
+    bodyRaw: para,
+    scale: 1,
+    baseStyle: {},
+    prefixWidthMeta: { indent: 0, prefixType: null },
+  };
+}
+
+function measureUnitVisualWidth(ctx, visible, style, fontSize, fontFamily, mult) {
+  if (!visible) return 0;
+  ctx.font = buildCtxFont(fontSize, fontFamily, style);
+  return ctx.measureText(visible).width * mult;
+}
+
+/**
+ * Markdown-aware wrapper used by Excalidraw's `wrapText` (`en`) when Native Markdown
+ * is enabled. Measures visible rendered widths (ignoring zero-width tags like
+ * `{c:green}`, `{/c}`, `{bg:yellow}`, `{/bg}`, `**`, `==`, `~~`) and keeps every
+ * tag token atomic so wrapping inside shapes never breaks inline syntax apart.
+ */
+export function wrapMarkdownText(ctx, rawText, fontStr, maxWidth, isTestEnv = false) {
+  const text = String(rawText ?? "");
+  if (!Number.isFinite(maxWidth) || maxWidth < 0) return text;
+
+  const { fontSize, fontFamily } = parseFontString(fontStr);
+  const mult = isTestEnv ? 10 : 1;
+  const paragraphs = text.split("\n");
+  const outLines = [];
+  let inCodeFence = false;
+
+  for (let pi = 0; pi < paragraphs.length; pi += 1) {
+    const para = paragraphs[pi];
+    if (/^\s*```/.test(para)) {
+      inCodeFence = !inCodeFence;
+      outLines.push(para);
+      continue;
+    }
+    if (inCodeFence) {
+      outLines.push(para);
+      continue;
+    }
+    if (
+      isMarkdownTableSeparator(para) ||
+      (para.includes("|") && (para.trim().startsWith("|") || para.split("|").length >= 3))
+    ) {
+      outLines.push(para);
+      continue;
+    }
+    if (measureLineWidth(ctx, para, fontStr, isTestEnv) <= maxWidth) {
+      outLines.push(para);
+      continue;
+    }
+
+    const { prefixRaw, bodyRaw, scale, baseStyle, prefixWidthMeta } =
+      splitParagraphPrefixForWrap(para);
+    const effFontSize = fontSize * scale;
+    const prefixW =
+      getPrefixWidth(prefixWidthMeta, effFontSize, ctx, fontFamily) * mult;
+    const tokens = tokenizeInlineForWrap(bodyRaw, baseStyle);
+
+    // Build breakable units with zero-width open/close tags glued cleanly onto visible text
+    const units = [];
+    let pendingOpen = "";
+
+    for (const tok of tokens) {
+      if (tok.kind === "open") {
+        pendingOpen += tok.raw;
+        continue;
+      }
+      if (tok.kind === "close") {
+        const tagPayload = pendingOpen + tok.raw;
+        pendingOpen = "";
+        if (units.length > 0) {
+          units[units.length - 1].trailingTags += tagPayload;
+        } else {
+          pendingOpen = tagPayload;
+        }
+        continue;
+      }
+
+      // Escaped single char like \* stays atomic
+      if (tok.raw !== tok.visible && tok.visible.length === 1) {
+        const w = measureUnitVisualWidth(
+          ctx,
+          tok.visible,
+          tok.style,
+          effFontSize,
+          fontFamily,
+          mult
+        );
+        units.push({
+          leadingTags: pendingOpen,
+          bodyRaw: tok.raw,
+          visible: tok.visible,
+          trailingTags: "",
+          style: tok.style,
+          isSpace: false,
+          width: w,
+          atomic: true,
+        });
+        pendingOpen = "";
+        continue;
+      }
+
+      const parts = tok.visible.match(WRAP_UNIT_RE) || [tok.visible];
+      for (const part of parts) {
+        const isSpace = /^\s+$/.test(part);
+        const w = measureUnitVisualWidth(
+          ctx,
+          part,
+          tok.style,
+          effFontSize,
+          fontFamily,
+          mult
+        );
+        units.push({
+          leadingTags: isSpace ? "" : pendingOpen,
+          bodyRaw: part,
+          visible: part,
+          trailingTags: "",
+          style: tok.style,
+          isSpace,
+          width: w,
+          atomic: false,
+        });
+        if (!isSpace) pendingOpen = "";
+      }
+    }
+
+    if (pendingOpen) {
+      if (units.length > 0) {
+        units[units.length - 1].trailingTags += pendingOpen;
+      } else {
+        outLines.push(prefixRaw + pendingOpen);
+        continue;
+      }
+    }
+
+    const wrappedParaLines = [];
+    let curUnits = [];
+    let curW = 0;
+
+    const getAvailWidth = () =>
+      wrappedParaLines.length === 0 ? Math.max(1, maxWidth - prefixW) : maxWidth;
+
+    const flushLine = () => {
+      // Trim trailing whitespace while strictly preserving any closing tags attached to it
+      let trailingPreservedTags = "";
+      while (curUnits.length > 0 && curUnits[curUnits.length - 1].isSpace) {
+        const popped = curUnits.pop();
+        trailingPreservedTags =
+          popped.leadingTags + popped.trailingTags + trailingPreservedTags;
+      }
+      const lineStr =
+        (wrappedParaLines.length === 0 ? prefixRaw : "") +
+        curUnits
+          .map((u) => `${u.leadingTags}${u.bodyRaw}${u.trailingTags}`)
+          .join("") +
+        trailingPreservedTags;
+      wrappedParaLines.push(lineStr);
+      curUnits = [];
+      curW = 0;
+    };
+
+    for (const unit of units) {
+      const avail = getAvailWidth();
+      if (unit.isSpace) {
+        if (curUnits.length > 0 || unit.leadingTags || unit.trailingTags) {
+          curUnits.push(unit);
+          curW += unit.width;
+        }
+        continue;
+      }
+
+      if (curUnits.length === 0 || curW + unit.width <= avail) {
+        if (curUnits.length === 0 && unit.width > avail && !unit.atomic) {
+          // Single unbroken visible word exceeds container width: break only its visible chars,
+          // keeping leading/trailing markdown tags strictly intact on the outer pieces.
+          const chars = Array.from(unit.visible);
+          let piece = "";
+          let pieceW = 0;
+          let isFirstPiece = true;
+          for (let ci = 0; ci < chars.length; ci += 1) {
+            const ch = chars[ci];
+            const cw = measureUnitVisualWidth(
+              ctx,
+              ch,
+              unit.style,
+              effFontSize,
+              fontFamily,
+              mult
+            );
+            const limit = getAvailWidth();
+            if (piece && pieceW + cw > limit) {
+              curUnits.push({
+                leadingTags: isFirstPiece ? unit.leadingTags : "",
+                bodyRaw: piece,
+                visible: piece,
+                trailingTags: "",
+                style: unit.style,
+                isSpace: false,
+                width: pieceW,
+              });
+              curW = pieceW;
+              flushLine();
+              piece = ch;
+              pieceW = cw;
+              isFirstPiece = false;
+            } else {
+              piece += ch;
+              pieceW += cw;
+            }
+          }
+          if (piece) {
+            curUnits.push({
+              leadingTags: isFirstPiece ? unit.leadingTags : "",
+              bodyRaw: piece,
+              visible: piece,
+              trailingTags: unit.trailingTags,
+              style: unit.style,
+              isSpace: false,
+              width: pieceW,
+            });
+            curW = pieceW;
+          }
+        } else {
+          curUnits.push(unit);
+          curW += unit.width;
+        }
+        continue;
+      }
+
+      // Doesn't fit on current line: flush and place on next line (splitting if still wider than maxWidth)
+      flushLine();
+      const nextAvail = getAvailWidth();
+      if (unit.width > nextAvail && !unit.atomic) {
+        const chars = Array.from(unit.visible);
+        let piece = "";
+        let pieceW = 0;
+        let isFirstPiece = true;
+        for (let ci = 0; ci < chars.length; ci += 1) {
+          const ch = chars[ci];
+          const cw = measureUnitVisualWidth(
+            ctx,
+            ch,
+            unit.style,
+            effFontSize,
+            fontFamily,
+            mult
+          );
+          const limit = getAvailWidth();
+          if (piece && pieceW + cw > limit) {
+            curUnits.push({
+              leadingTags: isFirstPiece ? unit.leadingTags : "",
+              bodyRaw: piece,
+              visible: piece,
+              trailingTags: "",
+              style: unit.style,
+              isSpace: false,
+              width: pieceW,
+            });
+            curW = pieceW;
+            flushLine();
+            piece = ch;
+            pieceW = cw;
+            isFirstPiece = false;
+          } else {
+            piece += ch;
+            pieceW += cw;
+          }
+        }
+        if (piece) {
+          curUnits.push({
+            leadingTags: isFirstPiece ? unit.leadingTags : "",
+            bodyRaw: piece,
+            visible: piece,
+            trailingTags: unit.trailingTags,
+            style: unit.style,
+            isSpace: false,
+            width: pieceW,
+          });
+          curW = pieceW;
+        }
+      } else {
+        curUnits.push(unit);
+        curW = unit.width;
+      }
+    }
+
+    if (curUnits.length > 0 || wrappedParaLines.length === 0) {
+      flushLine();
+    }
+    outLines.push(...wrappedParaLines);
+  }
+
+  return outLines.join("\n");
 }
 
 function drawRoundedRect(ctx, x, y, w, h, r) {
@@ -2016,7 +2646,9 @@ export function initNativeMarkdown() {
     enabled: readInitialEnabled(),
     liveEdit: true,
     measureLineWidth,
+    measureBlockWidth,
     measureBlockHeight,
+    wrapMarkdownText,
     drawCanvasText,
     appendSvgText,
   };

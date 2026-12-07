@@ -215,7 +215,7 @@ function excalidrawCustomFontsPlugin() {
       `ea=(_arg)=>{const e=_arg?.fontFamily;const _cjk=globalThis.__EXCALIDRAW_CJK__?.resolveFamily(_arg?.customData?.cjkFont,_arg?.id);for(let[t,n]of Object.entries(Ie))if(n===e)return _cjk?\`\${t}, \${_cjk}, \${Tn}\`:\`\${t}\${bo(n).map(r=>\`, \${r}\`).join("")}\`;return _cjk?\`\${_cjk}, \${Tn}\`:Tn},Ee=(_arg)=>\`\${_arg?.fontSize}px \${ea(_arg)}\``
     );
 
-    // 5. Native Markdown hooks for Excalidraw text measurement, Canvas draw, cache, and SVG export
+    // 5. Native Markdown hooks for Excalidraw text measurement, wrapping, Canvas draw, cache, and SVG export
     const enPattern = /En=\(e,t\)=>\(Ao\|\|\(Ao=new oa\),Ao\.getLineWidth\(e,t\)\)/;
     if (!enPattern.test(out)) {
       throw new Error("Could not find Excalidraw En line-width helper to patch");
@@ -223,6 +223,27 @@ function excalidrawCustomFontsPlugin() {
     out = out.replace(
       enPattern,
       `En=(e,t)=>{Ao||(Ao=new oa);const _md=globalThis.__EXCALIDRAW_MD__;if(_md?.enabled)return _md.measureLineWidth(Ao.canvas.getContext("2d"),e,t,Ot());return Ao.getLineWidth(e,t)}`
+    );
+
+    const ddPattern =
+      /Dd=\(e,t\)=>\{let n=aa\(e\),r=0;return n\.forEach\(o=>\{r=Math\.max\(r,En\(o,t\)\)\}\),r\}/;
+    if (!ddPattern.test(out)) {
+      throw new Error("Could not find Excalidraw Dd block-width helper to patch");
+    }
+    out = out.replace(
+      ddPattern,
+      `Dd=(e,t)=>{const _md=globalThis.__EXCALIDRAW_MD__;if(_md?.enabled&&_md.measureBlockWidth){Ao||(Ao=new oa);return _md.measureBlockWidth(Ao.canvas.getContext("2d"),aa(e),t,Ot())}let n=aa(e),r=0;return n.forEach(o=>{r=Math.max(r,En(o,t))}),r}`
+    );
+
+    const wrapPattern =
+      /en=\(e,t,n\)=>\{if\(!Number\.isFinite\(n\)\|\|n<0\)return e;let r=\[\],o=e\.split\(`\r?\n`\);for\(let i of o\)\{if\(En\(i,t\)<=n\)\{r\.push\(i\);continue\}let s=Y6\(i,t,n\);r\.push\(\.\.\.s\)\}return r\.join\(`\r?\n`\)\}/;
+    if (!wrapPattern.test(out)) {
+      throw new Error("Could not find Excalidraw en wrapText helper to patch");
+    }
+    out = out.replace(
+      wrapPattern,
+      (orig) =>
+        `en=(e,t,n)=>{const _md=globalThis.__EXCALIDRAW_MD__;if(_md?.enabled&&_md.wrapMarkdownText){Ao||(Ao=new oa);return _md.wrapMarkdownText(Ao.canvas.getContext("2d"),e,t,n,Ot())}return (${orig.slice(3)})(e,t,n)}`
     );
 
     const b6Pattern = /B6=\(e,t,n\)=>\{let r=aa\(e\)\.length;return Zn\(t,n\)\*r\}/;
