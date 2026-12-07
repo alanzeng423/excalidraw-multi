@@ -2,8 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildMatchedSizeElements,
+  buildSnappedLinearElement,
   collectReferenceBoxes,
   computeDragGuides,
+  computeLinearAxisGuide,
   computeResizeGuides,
   getElementBox,
 } from "../src/smartGuidesCore.js";
@@ -138,4 +140,164 @@ test("buildMatchedSizeElements unifies width/height/both and re-centers bound te
   assert.equal(bothRes.elements.find((e) => e.id === "r1").height, 140);
   assert.equal(bothRes.elements.find((e) => e.id === "r2").width, 240);
   assert.equal(bothRes.elements.find((e) => e.id === "r2").height, 140);
+});
+
+test("Feature #2: computeLinearAxisGuide detects horizontal/vertical dashed lines & ignores diagonals", () => {
+  // Nearly horizontal dashed line drawn right-to-left (negative dx)
+  const hLine = {
+    id: "l1",
+    type: "line",
+    strokeStyle: "dashed",
+    x: 300,
+    y: 120,
+    width: 200,
+    height: 4,
+    angle: 0,
+    points: [
+      [0, 0],
+      [-200, 4],
+    ],
+  };
+  const hGuide = computeLinearAxisGuide(hLine, { activePointIndex: 1, zoom: 1 });
+  assert.ok(hGuide);
+  assert.equal(hGuide.orientation, "horizontal");
+  assert.equal(hGuide.angleDeg, 0);
+  assert.equal(hGuide.canSnap, true);
+  assert.equal(hGuide.needsSnap, true);
+  assert.deepEqual(hGuide.snappedMovingPoint, { x: 100, y: 120 });
+  // Badge anchor stays strictly on the right side (maxX = 300)
+  assert.equal(hGuide.badgeAnchor.x, 300);
+
+  // Nearly vertical line
+  const vLine = {
+    id: "l2",
+    type: "line",
+    strokeStyle: "dotted",
+    x: 150,
+    y: 80,
+    width: 3,
+    height: 180,
+    angle: 0,
+    points: [
+      [0, 0],
+      [-3, 180],
+    ],
+  };
+  const vGuide = computeLinearAxisGuide(vLine, { activePointIndex: 1, zoom: 1 });
+  assert.ok(vGuide);
+  assert.equal(vGuide.orientation, "vertical");
+  assert.equal(vGuide.angleDeg, 90);
+  assert.deepEqual(vGuide.snappedMovingPoint, { x: 150, y: 260 });
+  assert.equal(vGuide.badgeAnchor.x, 150);
+  assert.equal(vGuide.badgeAnchor.y, 170);
+
+  // Diagonal line returns null (uncluttered)
+  const diag = {
+    id: "l3",
+    type: "line",
+    x: 0,
+    y: 0,
+    width: 120,
+    height: 90,
+    angle: 0,
+    points: [
+      [0, 0],
+      [120, 90],
+    ],
+  };
+  assert.equal(computeLinearAxisGuide(diag, { zoom: 1 }), null);
+
+  // Arrow with bound end protects binding by setting canSnap = false
+  const boundArrow = {
+    id: "a1",
+    type: "arrow",
+    x: 100,
+    y: 100,
+    width: 150,
+    height: 2,
+    angle: 0,
+    endBinding: { elementId: "box1" },
+    points: [
+      [0, 0],
+      [150, 2],
+    ],
+  };
+  const aGuide = computeLinearAxisGuide(boundArrow, { activePointIndex: 1, zoom: 1 });
+  assert.ok(aGuide);
+  assert.equal(aGuide.canSnap, false);
+});
+
+test("Feature #2: buildSnappedLinearElement normalizes points[0] and getElementBox/collectReferenceBoxes handle axis lines", () => {
+  // Snap end point (index 1)
+  const line = {
+    id: "l1",
+    type: "line",
+    x: 100,
+    y: 200,
+    width: 180,
+    height: 4,
+    points: [
+      [0, 0],
+      [180, 4],
+    ],
+    version: 3,
+  };
+  const snappedEnd = buildSnappedLinearElement(line, 1, { x: 280, y: 200 }, 5000);
+  assert.equal(snappedEnd.x, 100);
+  assert.equal(snappedEnd.y, 200);
+  assert.deepEqual(snappedEnd.points, [
+    [0, 0],
+    [180, 0],
+  ]);
+  assert.equal(snappedEnd.width, 180);
+  assert.equal(snappedEnd.height, 0);
+  assert.equal(snappedEnd.version, 4);
+
+  // Snap start point (index 0) -> points[0] stays [0,0], end point world coords stay fixed!
+  const snappedStart = buildSnappedLinearElement(line, 0, { x: 100, y: 204 }, 6000);
+  assert.equal(snappedStart.x, 100);
+  assert.equal(snappedStart.y, 204);
+  assert.deepEqual(snappedStart.points, [
+    [0, 0],
+    [180, 0],
+  ]);
+  assert.equal(snappedStart.height, 0);
+
+  // Negative-direction line box spans [100, 300], not [300, 500]
+  const negLine = {
+    id: "neg",
+    type: "line",
+    x: 300,
+    y: 100,
+    width: 200,
+    height: 0,
+    angle: 0,
+    points: [
+      [0, 0],
+      [-200, 0],
+    ],
+  };
+  const negBox = getElementBox(negLine);
+  assert.equal(negBox.left, 100);
+  assert.equal(negBox.right, 300);
+
+  // collectReferenceBoxes includes straight axis-aligned lines & excludes diagonals
+  const diagLine = {
+    id: "diag",
+    type: "line",
+    x: 0,
+    y: 0,
+    width: 100,
+    height: 100,
+    angle: 0,
+    points: [
+      [0, 0],
+      [100, 100],
+    ],
+  };
+  const refs = collectReferenceBoxes([negLine, diagLine]);
+  assert.deepEqual(
+    refs.map((r) => r.id),
+    ["neg"]
+  );
 });

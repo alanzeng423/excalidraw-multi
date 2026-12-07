@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  CJK_FONTS,
   DEFAULT_LATIN_FONT_FAMILY,
+  ENGLISH_FONT_FAMILIES,
+  LATIN_FONT_OPTIONS,
   getDefaultCjkFontId,
   getDefaultLatinFontFamily,
   onDefaultFontsChange,
@@ -66,6 +69,36 @@ test("default Latin & CJK fonts persist to localStorage and notify listeners", (
   } finally {
     restore();
     reloadDefaultFontsFromStorage();
+  }
+});
+
+test("Bug #2 regression: all registered English fonts and expanded CJK fonts are exposed with unique IDs", () => {
+  const registeredIds = Object.keys(ENGLISH_FONT_FAMILIES)
+    .map(Number)
+    .sort((a, b) => a - b);
+  const optionIds = LATIN_FONT_OPTIONS.map((o) => o.id).sort((a, b) => a - b);
+  assert.deepEqual(optionIds, registeredIds);
+
+  const cjkIds = CJK_FONTS.map((f) => f.id);
+  assert.equal(new Set(cjkIds).size, cjkIds.length);
+  for (const required of [
+    "lxgw-wenkai",
+    "heiti",
+    "system-sans",
+    "dengxian",
+    "kaiti",
+    "songti",
+    "fangsong",
+    "lishu",
+    "chill-round",
+    "yozai",
+    "jxzk",
+    "long-cang",
+    "zhi-mang-xing",
+    "ma-shan-zheng",
+    "zcool-kuaile",
+  ]) {
+    assert.ok(cjkIds.includes(required), `Missing CJK font ${required}`);
   }
 });
 

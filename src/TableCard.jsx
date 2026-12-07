@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import rough from "roughjs";
 import { getElementFontFamilyStr } from "./cjkFonts";
-import { parseMarkdownLine } from "./nativeMarkdown";
+import { formatOrderedMarker, parseMarkdownLine } from "./nativeMarkdown";
 import {
   applyDomRichAction,
   domToMarkdown,
@@ -52,6 +52,7 @@ function CellMarkdown({ text, readOnly, onToggleTask }) {
           parsed.kind === "heading" ? `tbl-md-h${parsed.level}` : "",
           parsed.prefixType === "quote" ? "tbl-md-quote" : "",
           parsed.prefixType === "bullet" ? "tbl-md-bullet" : "",
+          parsed.prefixType === "ordered" ? "tbl-md-ordered" : "",
           parsed.prefixType === "task-checked" || parsed.prefixType === "task-unchecked"
             ? "tbl-md-task"
             : "",
@@ -71,6 +72,11 @@ function CellMarkdown({ text, readOnly, onToggleTask }) {
           >
             {parsed.prefixType === "bullet" && (
               <span className="tbl-md-bullet-dot" aria-hidden="true">•</span>
+            )}
+            {parsed.prefixType === "ordered" && (
+              <span className="tbl-md-ordered-num" aria-hidden="true">
+                {formatOrderedMarker(parsed.orderNum, parsed.indent)}
+              </span>
             )}
             {(parsed.prefixType === "task-unchecked" ||
               parsed.prefixType === "task-checked") && (

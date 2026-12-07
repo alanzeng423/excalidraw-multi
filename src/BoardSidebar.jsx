@@ -34,6 +34,7 @@ export default function BoardSidebar({
   hasPropsPanel,
   noteAnchor,
   onToggleNotePin,
+  onToggleNoteBorder,
   onFocusNoteAnchor,
   onCreateNoteAnchor,
   nativeMd,
@@ -844,22 +845,42 @@ export default function BoardSidebar({
                   )}
 
                   {noteAnchor ? (
-                    <button
-                      type="button"
-                      className={`bsb-pref-row ${noteAnchor.pinned ? "is-on" : ""}`}
-                      onClick={onToggleNotePin}
-                    >
-                      <span>{isZh ? "起始笔记位置固定" : "Pin starting note"}</span>
-                      <span className="bsb-pref-pill">
-                        {noteAnchor.pinned
-                          ? isZh
-                            ? "已固定"
-                            : "Pinned"
-                          : isZh
-                            ? "自由拖动"
-                            : "Free"}
-                      </span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className={`bsb-pref-row ${noteAnchor.pinned ? "is-on" : ""}`}
+                        onClick={onToggleNotePin}
+                      >
+                        <span>{isZh ? "起始笔记位置固定" : "Pin starting note"}</span>
+                        <span className="bsb-pref-pill">
+                          {noteAnchor.pinned
+                            ? isZh
+                              ? "已固定"
+                              : "Pinned"
+                            : isZh
+                              ? "自由拖动"
+                              : "Free"}
+                        </span>
+                      </button>
+                      {onToggleNoteBorder && (
+                        <button
+                          type="button"
+                          className={`bsb-pref-row ${noteAnchor.showBorder ? "is-on" : ""}`}
+                          onClick={onToggleNoteBorder}
+                        >
+                          <span>{isZh ? "起始笔记边框" : "Starting note border"}</span>
+                          <span className="bsb-pref-pill">
+                            {noteAnchor.showBorder
+                              ? isZh
+                                ? "显示"
+                                : "Visible"
+                              : isZh
+                                ? "已隐藏"
+                                : "Hidden"}
+                          </span>
+                        </button>
+                      )}
+                    </>
                   ) : (
                     <button
                       type="button"

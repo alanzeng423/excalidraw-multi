@@ -42,8 +42,10 @@ import { isPdfFile } from "./pdfCore";
 import PdfImportModal from "./PdfImportModal";
 import SmartGuidesOverlay from "./SmartGuidesOverlay";
 import {
+  buildSnappedLinearElement,
   collectReferenceBoxes,
   computeDragGuides,
+  computeLinearAxisGuide,
   computeResizeGuides,
   getElementBox,
   getGroupBox,
@@ -84,13 +86,16 @@ import {
 import { executeAgentTool } from "./agentEngine";
 import AgentBridgeModal from "./AgentBridgeModal";
 import BoardSidebar from "./BoardSidebar";
+import NoteAnchorOverlay from "./NoteAnchorOverlay";
 import {
   NOTE_PLACEHOLDER_EN,
   NOTE_PLACEHOLDER_ZH,
   createDefaultNoteAnchorSpec,
   enforcePinnedPositions,
   extractBoardOutline,
+  isNoteAnchorBorderVisible,
   resolveOutlineScrollTarget,
+  setDefaultNoteBorderVisible,
 } from "./outlineCore";
 import {
   extractOrderedFrames,
@@ -208,7 +213,8 @@ function BoardCanvas({ id }) {
   const [isDark, setIsDark] = useState(false);
   const [outlineItems, setOutlineItems] = useState([]);
   const [hasPropsPanel, setHasPropsPanel] = useState(false);
-  const [noteAnchorState, setNoteAnchorState] = useState(null); // { id, pinned, isPlaceholder, selected, left, top }
+  const [noteAnchorState, setNoteAnchorState] = useState(null); // { id, pinned, showBorder, isPlaceholder, selected, left, top }
+  const noteBorderBusRef = useRef(null);
   const [fontModalOpen, setFontModalOpen] = useState(false);
   const [defaultFonts, setDefaultFonts] = useState(() => ({
     cjkFontId: getDefaultCjkFontId(),
@@ -559,6 +565,40 @@ function BoardCanvas({ id }) {
     });
   }, [api]);
 
+  useEffect(() => {
+    if (!api || readOnly || presenting) {
+      noteBorderBusRef.current?.clear();
+      return;
+    }
+    const elements = api.getSceneElements();
+    const appState = api.getAppState();
+    const activeNote = elements.find(
+      (el) => el && !el.isDeleted && el.type === "text" && el.customData?.isNoteAnchor
+    );
+    if (activeNote && isNoteAnchorBorderVisible(activeNote)) {
+      const zoom = appState?.zoom?.value || 1;
+      const scrollX = appState?.scrollX || 0;
+      const scrollY = appState?.scrollY || 0;
+      noteBorderBusRef.current?.update(
+        {
+          note: {
+            id: activeNote.id,
+            x: activeNote.x,
+            y: activeNote.y,
+            width: activeNote.width,
+            height: activeNote.height,
+            angle: activeNote.angle || 0,
+            customData: activeNote.customData,
+          },
+          viewport: { scrollX, scrollY, zoom },
+          selected: Boolean(appState?.selectedElementIds?.[activeNote.id]),
+          editing: appState?.editingTextElement?.id === activeNote.id,
+        },
+        `resync:${activeNote.id}:${Date.now()}`
+      );
+    }
+  }, [api, readOnly, presenting]);
+
   const handleChange = useCallback(
     (elements, appState, files) => {
       const nextDark = appState?.theme === "dark";
@@ -571,13 +611,41 @@ function BoardCanvas({ id }) {
       if (activeNote) {
         const isSelected = Boolean(appState?.selectedElementIds?.[activeNote.id]);
         const isEditing = appState?.editingTextElement?.id === activeNote.id;
+        const showBorder = isNoteAnchorBorderVisible(activeNote);
         const zoom = appState?.zoom?.value || 1;
-        const left = (activeNote.x + (appState?.scrollX || 0)) * zoom;
-        const top = (activeNote.y + (appState?.scrollY || 0)) * zoom;
+        const scrollX = appState?.scrollX || 0;
+        const scrollY = appState?.scrollY || 0;
+        const left = (activeNote.x + scrollX) * zoom;
+        const top = (activeNote.y + scrollY) * zoom;
+
+        if (showBorder && !readOnlyRef.current && !presentingRef.current) {
+          const borderSig = `${activeNote.id}:${Math.round(activeNote.x)},${Math.round(activeNote.y)},${Math.round(activeNote.width || 0)}x${Math.round(activeNote.height || 0)}:${Math.round(scrollX)},${Math.round(scrollY)},${zoom.toFixed(3)}:${activeNote.customData?.isPlaceholder ? 1 : 0}:${isSelected ? 1 : 0}:${isEditing ? 1 : 0}:${(activeNote.angle || 0).toFixed(3)}`;
+          noteBorderBusRef.current?.update(
+            {
+              note: {
+                id: activeNote.id,
+                x: activeNote.x,
+                y: activeNote.y,
+                width: activeNote.width,
+                height: activeNote.height,
+                angle: activeNote.angle || 0,
+                customData: activeNote.customData,
+              },
+              viewport: { scrollX, scrollY, zoom },
+              selected: isSelected,
+              editing: isEditing,
+            },
+            borderSig
+          );
+        } else {
+          noteBorderBusRef.current?.clear();
+        }
+
         setNoteAnchorState((prev) => {
           const next = {
             id: activeNote.id,
             pinned: Boolean(activeNote.customData?.pinned),
+            showBorder,
             isPlaceholder: Boolean(activeNote.customData?.isPlaceholder),
             selected: isSelected && !isEditing,
             left: Math.round(left),
@@ -587,16 +655,19 @@ function BoardCanvas({ id }) {
             prev &&
             prev.id === next.id &&
             prev.pinned === next.pinned &&
+            prev.showBorder === next.showBorder &&
             prev.isPlaceholder === next.isPlaceholder &&
             prev.selected === next.selected &&
-            Math.abs(prev.left - next.left) < 2 &&
-            Math.abs(prev.top - next.top) < 2
+            (!next.selected ||
+              (Math.abs(prev.left - next.left) < 2 &&
+                Math.abs(prev.top - next.top) < 2))
           ) {
             return prev;
           }
           return next;
         });
       } else {
+        noteBorderBusRef.current?.clear();
         setNoteAnchorState((prev) => (prev ? null : prev));
       }
 
@@ -654,28 +725,175 @@ function BoardCanvas({ id }) {
         const threshold = 6 / zoom;
 
         const isResizing = Boolean(appState?.resizingElement || appState?.isResizing);
+        const newElType = appState?.newElement?.type;
+        const isDrawingLinear = newElType === "line" || newElType === "arrow";
         const isDrawingNew = Boolean(
           appState?.newElement &&
-            appState.newElement.type !== "freedraw" &&
-            appState.newElement.type !== "line" &&
-            appState.newElement.type !== "arrow"
+            newElType !== "freedraw" &&
+            !isDrawingLinear
         );
+        const linearEditor =
+          appState?.editingLinearElement?.isDragging
+            ? appState.editingLinearElement
+            : appState?.selectedLinearElement?.isDragging
+              ? appState.selectedLinearElement
+              : appState?.editingLinearElement?.lastUncommittedPoint != null
+                ? appState.editingLinearElement
+                : null;
+        const isEditingLinear = Boolean(linearEditor);
         const isDraggingSel = Boolean(
           appState?.selectedElementsAreBeingDragged ||
             (appState?.draggingElement && !appState?.newElement)
         );
+
+        let resizingLinearEl = null;
+        if (isResizing && !isDrawingLinear && !isEditingLinear) {
+          let cand = appState?.resizingElement || null;
+          if (!cand) {
+            const selIds = Object.keys(appState?.selectedElementIds || {}).filter(
+              (k) => appState.selectedElementIds[k]
+            );
+            if (selIds.length === 1) {
+              cand = elements.find((e) => e && !e.isDeleted && e.id === selIds[0]);
+            }
+          } else {
+            cand =
+              elements.find((e) => e && !e.isDeleted && e.id === cand.id) || cand;
+          }
+          if (cand && !cand.isDeleted && (cand.type === "line" || cand.type === "arrow")) {
+            resizingLinearEl = cand;
+          }
+        }
 
         if (!smartGuidesRef.current || altKeyRef.current) {
           sess.mode = null;
           sess.elementId = null;
           sess.anchorBox = null;
           sess.pendingSnap = null;
+          sess.pendingLinearSnap = null;
+          sess.linearBaseWorldPts = null;
           smartGuidesBusRef.current?.clear();
+        } else if (isDrawingLinear || isEditingLinear || resizingLinearEl) {
+          if (sess.fadeTimer) {
+            clearTimeout(sess.fadeTimer);
+            sess.fadeTimer = null;
+          }
+          sess.pendingSnap = null;
+
+          let linearEl = null;
+          let activePointIndex = null;
+          let allowPendingSnap = true;
+
+          if (isDrawingLinear) {
+            const rawNew = appState.newElement;
+            linearEl =
+              elements.find((e) => e && !e.isDeleted && e.id === rawNew.id) || rawNew;
+            activePointIndex = Array.isArray(linearEl?.points)
+              ? linearEl.points.length - 1
+              : 1;
+            sess.linearBaseWorldPts = null;
+          } else if (isEditingLinear) {
+            linearEl =
+              elements.find(
+                (e) => e && !e.isDeleted && e.id === linearEditor.elementId
+              ) || null;
+            if (linearEl && Array.isArray(linearEl.points)) {
+              if (
+                !linearEditor.isDragging &&
+                Array.isArray(linearEditor.lastUncommittedPoint)
+              ) {
+                linearEl = {
+                  ...linearEl,
+                  points: [...linearEl.points, linearEditor.lastUncommittedPoint],
+                };
+                activePointIndex = linearEl.points.length - 1;
+                allowPendingSnap = false;
+              } else {
+                const picked = linearEditor.selectedPointsIndices?.[0];
+                activePointIndex = Number.isInteger(picked)
+                  ? picked
+                  : linearEl.points.length - 1;
+              }
+            }
+            sess.linearBaseWorldPts = null;
+          } else if (resizingLinearEl) {
+            linearEl = resizingLinearEl;
+            if (Array.isArray(linearEl.points) && linearEl.points.length === 2) {
+              const curWorldPts = linearEl.points.map((pt) => [
+                linearEl.x + (pt?.[0] || 0),
+                linearEl.y + (pt?.[1] || 0),
+              ]);
+              if (
+                sess.mode !== "linear-resize" ||
+                sess.elementId !== linearEl.id ||
+                !sess.linearBaseWorldPts
+              ) {
+                sess.linearBaseWorldPts = curWorldPts;
+                activePointIndex = 1;
+              } else {
+                const d0 = Math.hypot(
+                  curWorldPts[0][0] - sess.linearBaseWorldPts[0][0],
+                  curWorldPts[0][1] - sess.linearBaseWorldPts[0][1]
+                );
+                const d1 = Math.hypot(
+                  curWorldPts[1][0] - sess.linearBaseWorldPts[1][0],
+                  curWorldPts[1][1] - sess.linearBaseWorldPts[1][1]
+                );
+                activePointIndex = d0 > d1 + 0.5 ? 0 : 1;
+              }
+            } else {
+              activePointIndex = Array.isArray(linearEl.points)
+                ? linearEl.points.length - 1
+                : 1;
+            }
+          }
+
+          if (linearEl && !linearEl.isDeleted) {
+            sess.mode = resizingLinearEl ? "linear-resize" : "linear";
+            sess.elementId = linearEl.id;
+            const linearGuide = computeLinearAxisGuide(linearEl, {
+              activePointIndex,
+              zoom,
+            });
+            if (linearGuide) {
+              sess.pendingLinearSnap =
+                allowPendingSnap && linearGuide.canSnap && linearGuide.needsSnap
+                  ? {
+                      elementId: linearEl.id,
+                      activePointIndex: linearGuide.activePointIndex,
+                      orientation: linearGuide.orientation,
+                      linearGuide,
+                    }
+                  : null;
+              const sig = `l:${linearEl.id}:${linearGuide.orientation}:${Math.round(linearGuide.movingPoint.x)},${Math.round(linearGuide.movingPoint.y)}:${Math.round(scrollX)},${Math.round(scrollY)},${zoom.toFixed(2)}`;
+              smartGuidesBusRef.current?.update(
+                {
+                  guides: {
+                    alignmentLines: [],
+                    spacingGuides: [],
+                    sizeGuides: [],
+                    linearGuide,
+                    snapBox: null,
+                  },
+                  viewport: { zoom, scrollX, scrollY },
+                },
+                sig
+              );
+            } else {
+              sess.pendingLinearSnap = null;
+              smartGuidesBusRef.current?.clear();
+            }
+          } else {
+            sess.pendingLinearSnap = null;
+            smartGuidesBusRef.current?.clear();
+          }
         } else if (isResizing || isDrawingNew) {
           if (sess.fadeTimer) {
             clearTimeout(sess.fadeTimer);
             sess.fadeTimer = null;
           }
+          sess.pendingLinearSnap = null;
+          sess.linearBaseWorldPts = null;
           let activeEl = isDrawingNew ? appState.newElement : appState.resizingElement;
           if (!activeEl) {
             const selIds = Object.keys(appState?.selectedElementIds || {}).filter(
@@ -731,6 +949,8 @@ function BoardCanvas({ id }) {
           sess.elementId = null;
           sess.anchorBox = null;
           sess.pendingSnap = null;
+          sess.pendingLinearSnap = null;
+          sess.linearBaseWorldPts = null;
 
           const selIdSet = new Set(
             Object.keys(appState?.selectedElementIds || {}).filter(
@@ -760,14 +980,71 @@ function BoardCanvas({ id }) {
             smartGuidesBusRef.current?.clear();
           }
         } else {
-          // Transitioning to idle: apply pending equal-width / equal-height snap on pointerup
+          // Transitioning to idle: apply pending equal-width/height or linear axis snap on pointerup
           const pending = sess.pendingSnap;
+          const pendingLinear = sess.pendingLinearSnap;
           sess.mode = null;
           sess.elementId = null;
           sess.anchorBox = null;
           sess.pendingSnap = null;
+          sess.pendingLinearSnap = null;
+          sess.linearBaseWorldPts = null;
 
-          if (pending && pending.snapBox) {
+          if (pendingLinear) {
+            const target = elements.find(
+              (e) => e && !e.isDeleted && e.id === pendingLinear.elementId
+            );
+            const recheck = target
+              ? computeLinearAxisGuide(target, {
+                  activePointIndex: pendingLinear.activePointIndex,
+                  zoom,
+                })
+              : null;
+            if (
+              target &&
+              recheck &&
+              recheck.orientation === pendingLinear.orientation &&
+              recheck.canSnap
+            ) {
+              if (recheck.needsSnap) {
+                const now = Date.now();
+                const allEls = api.getSceneElementsIncludingDeleted();
+                const snapped = buildSnappedLinearElement(
+                  target,
+                  recheck.activePointIndex,
+                  recheck.snappedMovingPoint,
+                  now
+                );
+                api.updateScene({
+                  elements: allEls.map((el) => (el.id === target.id ? snapped : el)),
+                });
+              }
+              smartGuidesBusRef.current?.update(
+                {
+                  guides: {
+                    alignmentLines: [],
+                    spacingGuides: [],
+                    sizeGuides: [],
+                    linearGuide: {
+                      ...recheck,
+                      movingPoint: recheck.snappedMovingPoint,
+                    },
+                    snapBox: null,
+                    fading: true,
+                  },
+                  viewport: { zoom, scrollX, scrollY },
+                },
+                `fade-line:${pendingLinear.elementId}:${Date.now()}`
+              );
+              if (sess.fadeTimer) clearTimeout(sess.fadeTimer);
+              sess.fadeTimer = setTimeout(() => {
+                sess.fadeTimer = null;
+                smartGuidesBusRef.current?.clear();
+              }, 650);
+            } else if (!sess.fadeTimer) {
+              smartGuidesBusRef.current?.clear();
+            }
+          } else if (pending && pending.snapBox) {
             const target = elements.find(
               (e) => e && !e.isDeleted && e.id === pending.elementId
             );
@@ -1676,6 +1953,35 @@ function BoardCanvas({ id }) {
     }
   }, [api]);
 
+  const handleToggleNoteBorder = useCallback(() => {
+    if (!api || readOnlyRef.current) return;
+    const all = api.getSceneElementsIncludingDeleted();
+    let changed = false;
+    let nextVisible = true;
+    const next = all.map((el) => {
+      if (!el || el.isDeleted || !el.customData?.isNoteAnchor) return el;
+      changed = true;
+      nextVisible = el.customData.showBorder === false;
+      return {
+        ...el,
+        version: (el.version || 0) + 1,
+        versionNonce: Math.floor(Math.random() * 2147483647),
+        updated: Date.now(),
+        customData: {
+          ...el.customData,
+          showBorder: nextVisible,
+        },
+      };
+    });
+    if (changed) {
+      setDefaultNoteBorderVisible(nextVisible);
+      if (!nextVisible) {
+        noteBorderBusRef.current?.clear();
+      }
+      api.updateScene({ elements: next });
+    }
+  }, [api]);
+
   const handleFocusNoteAnchor = useCallback(() => {
     if (!api) return;
     const note = api
@@ -1969,6 +2275,7 @@ function BoardCanvas({ id }) {
           hasPropsPanel={hasPropsPanel}
           noteAnchor={noteAnchorState}
           onToggleNotePin={handleToggleNotePin}
+          onToggleNoteBorder={handleToggleNoteBorder}
           onFocusNoteAnchor={handleFocusNoteAnchor}
           onCreateNoteAnchor={handleCreateNoteAnchor}
           nativeMd={nativeMd}
@@ -1994,6 +2301,9 @@ function BoardCanvas({ id }) {
         onDragOverCapture={handleStageDragOverCapture}
         onDropCapture={handleStageDropCapture}
       >
+        {!readOnly && !presenting && (
+          <NoteAnchorOverlay busRef={noteBorderBusRef} isDark={isDark} />
+        )}
         <SmartGuidesOverlay
           busRef={smartGuidesBusRef}
           isDark={isDark}
@@ -2033,7 +2343,7 @@ function BoardCanvas({ id }) {
             className={`note-anchor-bar ${isDark ? "is-dark" : ""}`}
             style={{
               left: `${Math.max(16, noteAnchorState.left)}px`,
-              top: `${Math.max(70, noteAnchorState.top - 40)}px`,
+              top: `${Math.max(70, noteAnchorState.top - (noteAnchorState.showBorder ? 58 : 40))}px`,
             }}
             onPointerDown={(e) => e.stopPropagation()}
           >
@@ -2058,6 +2368,19 @@ function BoardCanvas({ id }) {
                 : isZh
                   ? "编辑"
                   : "Edit"}
+            </button>
+            <button
+              type="button"
+              className="note-anchor-btn"
+              onClick={handleToggleNoteBorder}
+            >
+              {noteAnchorState.showBorder
+                ? isZh
+                  ? "隐藏边框"
+                  : "Hide border"
+                : isZh
+                  ? "显示边框"
+                  : "Show border"}
             </button>
             <button
               type="button"

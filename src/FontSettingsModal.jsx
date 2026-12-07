@@ -4,12 +4,17 @@ import {
   DEFAULT_LATIN_FONT_FAMILY,
   LATIN_FONT_OPTIONS,
   ensureCjkFontLoaded,
+  ensurePreviewFontsLoaded,
   getCjkFontById,
   getDefaultCjkFontId,
   getDefaultLatinFontFamily,
+  onCjkFontLoaded,
   setDefaultCjkFontId,
   setDefaultLatinFontFamily,
 } from "./cjkFonts";
+
+const PREVIEW_SAMPLE_ZH =
+  "你好 Excalidraw 2026 · 默认字体预览 会议纪要、架构草图与待办清单";
 
 export default function FontSettingsModal({
   isZh = true,
@@ -19,12 +24,19 @@ export default function FontSettingsModal({
 }) {
   const [cjkId, setCjkId] = useState(() => getDefaultCjkFontId());
   const [latinId, setLatinId] = useState(() => getDefaultLatinFontFamily());
+  const [, setFontTick] = useState(0);
 
   useEffect(() => {
+    ensurePreviewFontsLoaded(PREVIEW_SAMPLE_ZH);
     for (const f of CJK_FONTS) {
       if (f.cssUrl) ensureCjkFontLoaded(f.id, f.zh);
     }
+    return onCjkFontLoaded(() => setFontTick((v) => v + 1));
   }, []);
+
+  useEffect(() => {
+    ensureCjkFontLoaded(cjkId, PREVIEW_SAMPLE_ZH);
+  }, [cjkId]);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -117,92 +129,100 @@ export default function FontSettingsModal({
           </div>
         </div>
 
-        {/* Latin / English font family */}
-        <div className="font-section">
-          <div className="font-section-label">
-            {isZh ? "英文 / 数字字体（Excalidraw）" : "Latin / English Font"}
-          </div>
-          <div className="font-option-grid">
-            {LATIN_FONT_OPTIONS.map((opt) => {
-              const active = opt.id === latinId;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={`font-option-btn ${active ? "active" : ""}`}
-                  onClick={() => handleSelectLatin(opt.id)}
-                >
-                  <span
-                    className="font-option-name"
-                    style={{ fontFamily: opt.previewFamily }}
+        <div className="font-modal-scroll">
+          {/* Latin / English font family */}
+          <div className="font-section">
+            <div className="font-section-label">
+              {isZh
+                ? `英文 / 数字字体（${LATIN_FONT_OPTIONS.length} 款）`
+                : `Latin / English Font (${LATIN_FONT_OPTIONS.length})`}
+            </div>
+            <div className="font-option-grid">
+              {LATIN_FONT_OPTIONS.map((opt) => {
+                const active = opt.id === latinId;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`font-option-btn ${active ? "active" : ""}`}
+                    onClick={() => handleSelectLatin(opt.id)}
                   >
-                    {isZh ? opt.zh : opt.en}
-                  </span>
-                  <span className="font-option-tag">
-                    {isZh ? opt.tagZh : opt.tagEn}
-                  </span>
-                </button>
-              );
-            })}
+                    <span
+                      className="font-option-name"
+                      style={{ fontFamily: opt.previewFamily }}
+                    >
+                      {isZh ? opt.zh : opt.en}
+                    </span>
+                    <span className="font-option-tag">
+                      {isZh ? opt.tagZh : opt.tagEn}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
 
-        {/* CJK font family */}
-        <div className="font-section">
-          <div className="font-section-label">
-            {isZh ? "中文字体 · 常用" : "Chinese Font · Standard"}
-          </div>
-          <div className="font-option-grid">
-            {standardCjk.map((f) => {
-              const active = f.id === cjkId;
-              return (
-                <button
-                  key={f.id}
-                  type="button"
-                  className={`font-option-btn ${active ? "active" : ""}`}
-                  onClick={() => handleSelectCjk(f.id)}
-                >
-                  <span
-                    className="font-option-name"
-                    style={{ fontFamily: f.stack }}
+          {/* CJK font family */}
+          <div className="font-section">
+            <div className="font-section-label">
+              {isZh
+                ? `中文字体 · 常用（${standardCjk.length} 款）`
+                : `Chinese Font · Standard (${standardCjk.length})`}
+            </div>
+            <div className="font-option-grid">
+              {standardCjk.map((f) => {
+                const active = f.id === cjkId;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={`font-option-btn ${active ? "active" : ""}`}
+                    onClick={() => handleSelectCjk(f.id)}
                   >
-                    {isZh ? f.zh : f.en}
-                  </span>
-                  <span className="font-option-tag">
-                    {isZh ? f.tagZh : f.tagEn}
-                  </span>
-                </button>
-              );
-            })}
+                    <span
+                      className="font-option-name"
+                      style={{ fontFamily: f.stack }}
+                    >
+                      {isZh ? f.zh : f.en}
+                    </span>
+                    <span className="font-option-tag">
+                      {isZh ? f.tagZh : f.tagEn}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
 
-        <div className="font-section">
-          <div className="font-section-label">
-            {isZh ? "中文字体 · 手写" : "Chinese Font · Handwriting"}
-          </div>
-          <div className="font-option-grid">
-            {handwritingCjk.map((f) => {
-              const active = f.id === cjkId;
-              return (
-                <button
-                  key={f.id}
-                  type="button"
-                  className={`font-option-btn ${active ? "active" : ""}`}
-                  onClick={() => handleSelectCjk(f.id)}
-                >
-                  <span
-                    className="font-option-name"
-                    style={{ fontFamily: f.stack }}
+          <div className="font-section">
+            <div className="font-section-label">
+              {isZh
+                ? `中文字体 · 手写（${handwritingCjk.length} 款）`
+                : `Chinese Font · Handwriting (${handwritingCjk.length})`}
+            </div>
+            <div className="font-option-grid">
+              {handwritingCjk.map((f) => {
+                const active = f.id === cjkId;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={`font-option-btn ${active ? "active" : ""}`}
+                    onClick={() => handleSelectCjk(f.id)}
                   >
-                    {isZh ? f.zh : f.en}
-                  </span>
-                  <span className="font-option-tag">
-                    {isZh ? f.tagZh : f.tagEn}
-                  </span>
-                </button>
-              );
-            })}
+                    <span
+                      className="font-option-name"
+                      style={{ fontFamily: f.stack }}
+                    >
+                      {isZh ? f.zh : f.en}
+                    </span>
+                    <span className="font-option-tag">
+                      {isZh ? f.tagZh : f.tagEn}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 

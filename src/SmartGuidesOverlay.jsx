@@ -39,6 +39,7 @@ export default function SmartGuidesOverlay({
     alignmentLines = [],
     spacingGuides = [],
     sizeGuides = [],
+    linearGuide = null,
     snapBox = null,
     fading = false,
   } = payload.guides;
@@ -46,7 +47,8 @@ export default function SmartGuidesOverlay({
   if (
     alignmentLines.length === 0 &&
     spacingGuides.length === 0 &&
-    sizeGuides.length === 0
+    sizeGuides.length === 0 &&
+    !linearGuide
   ) {
     return null;
   }
@@ -64,6 +66,15 @@ export default function SmartGuidesOverlay({
     ? "rgba(255, 107, 107, 0.55)"
     : "rgba(239, 68, 68, 0.45)";
   const pillText = isDark ? "#ffd1d1" : "#c92a2a";
+
+  const axisStroke = isDark ? "#4ade80" : "#16a34a";
+  const axisPillBg = isDark
+    ? "rgba(18, 34, 24, 0.94)"
+    : "rgba(240, 253, 244, 0.96)";
+  const axisPillBorder = isDark
+    ? "rgba(74, 222, 128, 0.55)"
+    : "rgba(22, 163, 74, 0.45)";
+  const axisPillText = isDark ? "#bbf7d0" : "#15803d";
 
   const measurePillWidth = (text) => {
     let w = 14;
@@ -304,6 +315,70 @@ export default function SmartGuidesOverlay({
           );
         })
       )}
+      {linearGuide && (() => {
+        const gl = linearGuide.guideLine;
+        const badge = linearGuide.badgeAnchor;
+        const isH = linearGuide.orientation === "horizontal";
+        const label = isH
+          ? isZh
+            ? "水平 0°"
+            : "Horizontal 0°"
+          : isZh
+            ? "竖直 90°"
+            : "Vertical 90°";
+        const pillW = measurePillWidth(label) + 4;
+        const bx = sx(badge.x) + pillW / 2 + 12;
+        const by = sy(badge.y);
+        return (
+          <g key="linear-axis-guide">
+            <line
+              x1={sx(gl.x1)}
+              y1={sy(gl.y1)}
+              x2={sx(gl.x2)}
+              y2={sy(gl.y2)}
+              stroke={axisStroke}
+              strokeWidth="1.35"
+              strokeDasharray="5 4"
+              opacity="0.92"
+            />
+            <circle
+              cx={sx(linearGuide.anchorPoint.x)}
+              cy={sy(linearGuide.anchorPoint.y)}
+              r="2.6"
+              fill={axisStroke}
+            />
+            <circle
+              cx={sx(linearGuide.snappedMovingPoint.x)}
+              cy={sy(linearGuide.snappedMovingPoint.y)}
+              r="2.6"
+              fill={axisStroke}
+            />
+            <g transform={`translate(${bx}, ${by})`}>
+              <rect
+                x={-pillW / 2}
+                y={-9.5}
+                width={pillW}
+                height={19}
+                rx={5}
+                fill={axisPillBg}
+                stroke={axisPillBorder}
+                strokeWidth="1"
+              />
+              <text
+                x={0}
+                y={3.5}
+                textAnchor="middle"
+                fill={axisPillText}
+                fontSize="10.5"
+                fontWeight="600"
+                fontFamily="ui-sans-serif, -apple-system, BlinkMacSystemFont, sans-serif"
+              >
+                {label}
+              </text>
+            </g>
+          </g>
+        );
+      })()}
     </svg>
   );
 }

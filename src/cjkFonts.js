@@ -33,9 +33,36 @@ export const LATIN_FONT_OPTIONS = [
     name: "Nunito",
     zh: "Nunito",
     en: "Nunito",
-    tagZh: "现代正常",
-    tagEn: "Normal",
+    tagZh: "现代无衬线",
+    tagEn: "Modern Sans",
     previewFamily: '"Nunito", system-ui, sans-serif',
+  },
+  {
+    id: 10,
+    name: "Shantell Sans",
+    zh: "Shantell Sans",
+    en: "Shantell Sans",
+    tagZh: "圆润手绘",
+    tagEn: "Casual Hand",
+    previewFamily: '"Shantell Sans", "Xiaolai", cursive',
+  },
+  {
+    id: 11,
+    name: "Google Sans",
+    zh: "Google Sans",
+    en: "Google Sans",
+    tagZh: "几何现代",
+    tagEn: "Geometric",
+    previewFamily: '"Google Sans", system-ui, sans-serif',
+  },
+  {
+    id: 12,
+    name: "Open Sans",
+    zh: "Open Sans",
+    en: "Open Sans",
+    tagZh: "人文无衬线",
+    tagEn: "Humanist",
+    previewFamily: '"Open Sans", system-ui, sans-serif',
   },
   {
     id: 8,
@@ -56,6 +83,15 @@ export const LATIN_FONT_OPTIONS = [
     previewFamily: "Helvetica, Arial, sans-serif",
   },
   {
+    id: 9,
+    name: "Liberation Sans",
+    zh: "Liberation Sans",
+    en: "Liberation Sans",
+    tagZh: "标准无衬线",
+    tagEn: "Standard Sans",
+    previewFamily: '"Liberation Sans", Arial, sans-serif',
+  },
+  {
     id: 3,
     name: "Cascadia",
     zh: "Cascadia",
@@ -73,6 +109,33 @@ export const LATIN_FONT_OPTIONS = [
     tagEn: "Classic Hand",
     previewFamily: '"Virgil", cursive',
   },
+  {
+    id: 7,
+    name: "Lilita One",
+    zh: "Lilita One",
+    en: "Lilita One",
+    tagZh: "粗体标题",
+    tagEn: "Display Bold",
+    previewFamily: '"Lilita One", Impact, sans-serif',
+  },
+  {
+    id: 13,
+    name: "Playwrite AR Guides",
+    zh: "Playwrite AR",
+    en: "Playwrite AR",
+    tagZh: "花体书写",
+    tagEn: "Cursive",
+    previewFamily: '"Playwrite AR Guides", cursive',
+  },
+  {
+    id: 14,
+    name: "Bentham",
+    zh: "Bentham",
+    en: "Bentham",
+    tagZh: "古典衬线",
+    tagEn: "Classic Serif",
+    previewFamily: '"Bentham", Georgia, serif',
+  },
 ];
 
 export const CJK_FONTS = [
@@ -88,7 +151,34 @@ export const CJK_FONTS = [
     tagEn: "Default",
     primary: "Xiaolai",
     stack: '"Xiaolai"',
-    cssUrl: null, // self-hosted via Excalidraw Xiaolai override
+    cssUrl: null, // self-hosted via Excalidraw Xiaolai override & preview-fonts.css
+  },
+  {
+    id: "heiti",
+    group: "standard",
+    zh: "思源黑体",
+    shortZh: "黑体",
+    en: "Noto Sans SC",
+    shortEn: "Sans SC",
+    tagZh: "清晰黑体",
+    tagEn: "Modern Sans",
+    primary: "Noto Sans SC",
+    stack: '"Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "SimHei", sans-serif',
+    cssUrl:
+      "https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;700&display=swap",
+  },
+  {
+    id: "system-sans",
+    group: "standard",
+    zh: "苹方 / 雅黑",
+    shortZh: "系统黑",
+    en: "PingFang / YaHei",
+    shortEn: "System",
+    tagZh: "本机无衬线",
+    tagEn: "System UI",
+    primary: "PingFang SC",
+    stack: '"PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans SC", system-ui, sans-serif',
+    cssUrl: null,
   },
   {
     id: "dengxian",
@@ -97,7 +187,7 @@ export const CJK_FONTS = [
     shortZh: "等线",
     en: "DengXian",
     shortEn: "DengXian",
-    tagZh: "现代黑体",
+    tagZh: "现代轻黑",
     tagEn: "Clean Sans",
     primary: "Noto Sans SC",
     stack: '"DengXian", "等线", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif',
@@ -114,7 +204,7 @@ export const CJK_FONTS = [
     tagZh: "标准楷书",
     tagEn: "Classic Kai",
     primary: "KaiTi",
-    stack: '"KaiTi", "楷体", "STKaiti", "Kaiti SC", "BiauKai", "Xiaolai", serif',
+    stack: '"KaiTi", "楷体", "Kaiti SC", "STKaiti", "BiauKai", "Xiaolai", serif',
     cssUrl: null,
   },
   {
@@ -128,6 +218,34 @@ export const CJK_FONTS = [
     tagEn: "Serif",
     primary: "Noto Serif SC",
     stack: '"SimSun", "宋体", "Songti SC", "STSong", "Noto Serif SC", serif',
+    cssUrl:
+      "https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;700&display=swap",
+  },
+  {
+    id: "fangsong",
+    group: "standard",
+    zh: "仿宋",
+    shortZh: "仿宋",
+    en: "FangSong",
+    shortEn: "FangSong",
+    tagZh: "公文衬线",
+    tagEn: "FangSong",
+    primary: "Noto Serif SC",
+    stack: '"FangSong", "仿宋", "STFangsong", "FangSong_GB2312", "Noto Serif SC", serif',
+    cssUrl:
+      "https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;700&display=swap",
+  },
+  {
+    id: "lishu",
+    group: "standard",
+    zh: "隶书",
+    shortZh: "隶书",
+    en: "LiSu",
+    shortEn: "LiSu",
+    tagZh: "传统标题",
+    tagEn: "Clerical",
+    primary: "Noto Serif SC",
+    stack: '"LiSu", "隶书", "STLiti", "Baoli SC", "Noto Serif SC", serif',
     cssUrl:
       "https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;700&display=swap",
   },
@@ -233,7 +351,7 @@ export const CJK_FONTS = [
   },
 ];
 
-export const QUICK_CJK_FONT_IDS = ["lxgw-wenkai", "dengxian", "kaiti", "yozai"];
+export const QUICK_CJK_FONT_IDS = ["lxgw-wenkai", "heiti", "kaiti", "yozai"];
 
 const FONT_BY_ID = new Map(CJK_FONTS.map((f) => [f.id, f]));
 const injectedUrls = new Map(); // cssUrl -> Promise<void>
@@ -380,30 +498,90 @@ export function getElementFontFamilyStr(element) {
   return `${eng}, ${cjkStack}, Segoe UI Emoji`;
 }
 
+function buildStylesheetCandidates(cssUrl) {
+  if (!cssUrl) return [];
+  const out = [cssUrl];
+  if (cssUrl.includes("fonts.googleapis.com")) {
+    out.push(cssUrl.replace("fonts.googleapis.com", "fonts.loli.net"));
+  } else if (cssUrl.includes("cdn.jsdelivr.net")) {
+    out.push(cssUrl.replace("cdn.jsdelivr.net", "fastly.jsdelivr.net"));
+  }
+  return out;
+}
+
+function loadStylesheetCandidate(url, timeoutMs = 4500) {
+  return new Promise((resolve) => {
+    const existing = document.querySelector(`link[data-cjk-font-url="${url}"]`);
+    if (existing) {
+      resolve(true);
+      return;
+    }
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = url;
+    link.dataset.cjkFontUrl = url;
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!ok && link.parentNode) {
+        link.parentNode.removeChild(link);
+      }
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    link.onload = () => finish(true);
+    link.onerror = () => finish(false);
+    document.head.appendChild(link);
+  });
+}
+
+let previewCssPromise = null;
+
+/**
+ * Loads self-hosted @font-face declarations (LXGW WenKai + all 12 self-hosted Latin fonts)
+ * so FontSettingsModal renders accurate previews even on the Home page before Excalidraw mounts.
+ */
+export function ensurePreviewFontsLoaded(sampleText = "你好 Excalidraw 2026 默认字体预览") {
+  if (typeof document === "undefined") return Promise.resolve();
+  if (!previewCssPromise) {
+    previewCssPromise = loadStylesheetCandidate("/fonts/preview-fonts.css", 4000).then(
+      async () => {
+        try {
+          if (document.fonts?.load) {
+            await document.fonts.load('20px "Xiaolai"', sampleText);
+          }
+        } catch {}
+        bumpEpoch();
+      }
+    );
+  }
+  return previewCssPromise;
+}
+
 export function ensureCjkFontLoaded(id, sampleText = "中文手写字体预览一二三") {
   const font = getCjkFontById(id);
-  if (!font?.cssUrl || typeof document === "undefined") {
+  if (typeof document === "undefined") {
+    return Promise.resolve();
+  }
+  if (!font?.cssUrl) {
+    if (font?.id === "lxgw-wenkai") {
+      return ensurePreviewFontsLoaded(sampleText);
+    }
     return Promise.resolve();
   }
 
   let cssPromise = injectedUrls.get(font.cssUrl);
   if (!cssPromise) {
-    cssPromise = new Promise((resolve) => {
-      const existing = document.querySelector(
-        `link[data-cjk-font-url="${font.cssUrl}"]`
-      );
-      if (existing) {
-        resolve();
-        return;
+    const candidates = buildStylesheetCandidates(font.cssUrl);
+    cssPromise = (async () => {
+      for (const candidateUrl of candidates) {
+        const ok = await loadStylesheetCandidate(candidateUrl);
+        if (ok) return true;
       }
-      const link = document.createElement("link");
-      link.rel = "stylesheet";
-      link.href = font.cssUrl;
-      link.dataset.cjkFontUrl = font.cssUrl;
-      link.onload = () => resolve();
-      link.onerror = () => resolve();
-      document.head.appendChild(link);
-    });
+      return false;
+    })();
     injectedUrls.set(font.cssUrl, cssPromise);
   }
 

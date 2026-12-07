@@ -18,6 +18,8 @@ const ELIGIBLE_GUIDE_TYPES = new Set([
   "magicframe",
   "embeddable",
   "text",
+  "line",
+  "arrow",
 ]);
 
 const RESIZABLE_BLOCK_TYPES = new Set([
@@ -51,6 +53,37 @@ export function getElementBox(el) {
   if (!el) return null;
   const x1 = Number(el.x) || 0;
   const y1 = Number(el.y) || 0;
+  if (
+    (el.type === "line" || el.type === "arrow") &&
+    Array.isArray(el.points) &&
+    el.points.length > 0
+  ) {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const pt of el.points) {
+      const px = x1 + (Number(pt?.[0]) || 0);
+      const py = y1 + (Number(pt?.[1]) || 0);
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+    const width = maxX - minX;
+    const height = maxY - minY;
+    return {
+      id: el.id,
+      left: minX,
+      right: maxX,
+      top: minY,
+      bottom: maxY,
+      width,
+      height,
+      cx: minX + width / 2,
+      cy: minY + height / 2,
+    };
+  }
   const w = Number(el.width) || 0;
   const h = Number(el.height) || 0;
   const left = w >= 0 ? x1 : x1 + w;
@@ -114,7 +147,17 @@ export function collectReferenceBoxes(
     if (el.customData?.isPlaceholder) continue;
     if (!ELIGIBLE_GUIDE_TYPES.has(el.type)) continue;
     const box = getElementBox(el);
-    if (!box || box.width < 2 || box.height < 2) continue;
+    if (!box) continue;
+    if (el.type === "line" || el.type === "arrow") {
+      // Only include simple straight axis-aligned lines/arrows as reference guides
+      if (Math.abs(el.angle || 0) > 0.001) continue;
+      if (!Array.isArray(el.points) || el.points.length !== 2) continue;
+      const isAxisAligned =
+        (box.height <= 2 && box.width >= 8) || (box.width <= 2 && box.height >= 8);
+      if (!isAxisAligned) continue;
+    } else if (box.width < 2 || box.height < 2) {
+      continue;
+    }
     if (viewportBox) {
       const margin = 400;
       if (
@@ -711,5 +754,173 @@ export function buildMatchedSizeElements(
     elements: finalElements,
     targetWidth: applyW ? Math.round(maxWidth) : null,
     targetHeight: applyH ? Math.round(maxHeight) : null,
+  };
+}
+
+/**
+ * Detects whether the active segment of a line or arrow (solid, dashed, or dotted)
+ * is nearly or strictly horizontal / vertical, returning a guide axis line,
+ * a right-side badge anchor, and an exact snap target for the moving endpoint.
+ */
+export function computeLinearAxisGuide(
+  el,
+  { activePointIndex = null, zoom = 1 } = {}
+) {
+  if (!el || el.isDeleted) return null;
+  if (el.type !== "line" && el.type !== "arrow") return null;
+  if (Math.abs(el.angle || 0) > 0.001) return null;
+  const points = el.points;
+  if (!Array.isArray(points) || points.length < 2) return null;
+
+  const safeZoom = Math.max(0.1, Number(zoom) || 1);
+  const movingIdx =
+    Number.isInteger(activePointIndex) &&
+    activePointIndex >= 0 &&
+    activePointIndex < points.length
+      ? activePointIndex
+      : points.length - 1;
+  const anchorIdx = movingIdx > 0 ? movingIdx - 1 : 1;
+
+  const baseX = Number(el.x) || 0;
+  const baseY = Number(el.y) || 0;
+  const x0 = baseX + (Number(points[anchorIdx]?.[0]) || 0);
+  const y0 = baseY + (Number(points[anchorIdx]?.[1]) || 0);
+  const x1 = baseX + (Number(points[movingIdx]?.[0]) || 0);
+  const y1 = baseY + (Number(points[movingIdx]?.[1]) || 0);
+
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const len = Math.hypot(dx, dy);
+  if (len < Math.max(12 / safeZoom, 8)) return null;
+
+  const absDx = Math.abs(dx);
+  const absDy = Math.abs(dy);
+  const degFromH = (Math.atan2(absDy, absDx) * 180) / Math.PI;
+  const degFromV = 90 - degFromH;
+
+  const pxTol = 6 / safeZoom;
+  const maxSnapPx = 14 / safeZoom;
+  const angleTolDeg = 2.5;
+
+  const isHorizontal =
+    absDx >= absDy &&
+    (absDy <= pxTol || (degFromH <= angleTolDeg && absDy <= maxSnapPx));
+  const isVertical =
+    !isHorizontal &&
+    absDy > absDx &&
+    (absDx <= pxTol || (degFromV <= angleTolDeg && absDx <= maxSnapPx));
+
+  if (!isHorizontal && !isVertical) return null;
+
+  const isBoundEnd =
+    el.type === "arrow" &&
+    ((movingIdx === 0 && Boolean(el.startBinding)) ||
+      (movingIdx === points.length - 1 && Boolean(el.endBinding)));
+
+  const extend = 18 / safeZoom;
+  if (isHorizontal) {
+    const minX = Math.min(x0, x1);
+    const maxX = Math.max(x0, x1);
+    return {
+      orientation: "horizontal",
+      angleDeg: 0,
+      rawDeviationDeg: Number(degFromH.toFixed(1)),
+      anchorPoint: { x: x0, y: y0 },
+      movingPoint: { x: x1, y: y1 },
+      snappedMovingPoint: { x: x1, y: y0 },
+      guideLine: {
+        orientation: "horizontal",
+        x1: minX - extend,
+        y1: y0,
+        x2: maxX + extend,
+        y2: y0,
+      },
+      badgeAnchor: { x: maxX, y: y0 },
+      activePointIndex: movingIdx,
+      anchorPointIndex: anchorIdx,
+      canSnap: !isBoundEnd,
+      needsSnap: Math.abs(y1 - y0) > 0.25,
+    };
+  }
+
+  const minY = Math.min(y0, y1);
+  const maxY = Math.max(y0, y1);
+  return {
+    orientation: "vertical",
+    angleDeg: 90,
+    rawDeviationDeg: Number(degFromV.toFixed(1)),
+    anchorPoint: { x: x0, y: y0 },
+    movingPoint: { x: x1, y: y1 },
+    snappedMovingPoint: { x: x0, y: y1 },
+    guideLine: {
+      orientation: "vertical",
+      x1: x0,
+      y1: minY - extend,
+      x2: x0,
+      y2: maxY + extend,
+    },
+    badgeAnchor: { x: x0, y: (minY + maxY) / 2 },
+    activePointIndex: movingIdx,
+    anchorPointIndex: anchorIdx,
+    canSnap: !isBoundEnd,
+    needsSnap: Math.abs(x1 - x0) > 0.25,
+  };
+}
+
+/**
+ * Produces an updated copy of a linear element (`line` / `arrow`) with the target
+ * point snapped to `snappedWorldPoint`, normalizing `points[0]` back to `[0, 0]`
+ * and recomputing bounding `width` / `height` to match Excalidraw invariants.
+ */
+export function buildSnappedLinearElement(
+  el,
+  activePointIndex,
+  snappedWorldPoint,
+  now = Date.now()
+) {
+  if (!el || !Array.isArray(el.points) || el.points.length < 2 || !snappedWorldPoint) {
+    return el;
+  }
+  const idx =
+    Number.isInteger(activePointIndex) &&
+    activePointIndex >= 0 &&
+    activePointIndex < el.points.length
+      ? activePointIndex
+      : el.points.length - 1;
+
+  const baseX = Number(el.x) || 0;
+  const baseY = Number(el.y) || 0;
+  const worldPts = el.points.map((pt) => [
+    baseX + (Number(pt?.[0]) || 0),
+    baseY + (Number(pt?.[1]) || 0),
+  ]);
+  worldPts[idx] = [Number(snappedWorldPoint.x) || 0, Number(snappedWorldPoint.y) || 0];
+
+  const nextX = worldPts[0][0];
+  const nextY = worldPts[0][1];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const nextPoints = worldPts.map(([wx, wy]) => {
+    const rx = wx - nextX;
+    const ry = wy - nextY;
+    if (rx < minX) minX = rx;
+    if (rx > maxX) maxX = rx;
+    if (ry < minY) minY = ry;
+    if (ry > maxY) maxY = ry;
+    return [rx, ry];
+  });
+
+  return {
+    ...el,
+    x: nextX,
+    y: nextY,
+    width: maxX - minX,
+    height: maxY - minY,
+    points: nextPoints,
+    version: (el.version || 0) + 1,
+    versionNonce: Math.floor(Math.random() * 2147483647),
+    updated: now,
   };
 }

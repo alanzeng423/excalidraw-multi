@@ -700,8 +700,13 @@ export default function TextStylePanel({
       const panel = document.querySelector(".App-menu__left") || triggerEl;
       const panelRect = panel?.getBoundingClientRect();
       const trigRect = triggerEl?.getBoundingClientRect();
-      const popWidth = kind === "cjk" ? 228 : kind === "heading" ? 184 : 236;
-      const popMaxHeight = kind === "cjk" ? 372 : kind === "heading" ? 188 : 112;
+      const popWidth = kind === "cjk" ? 252 : kind === "heading" ? 184 : 236;
+      const popMaxHeight =
+        kind === "cjk"
+          ? Math.min(500, Math.max(320, window.innerHeight - 96))
+          : kind === "heading"
+            ? 188
+            : 112;
       const left = Math.min(
         window.innerWidth - popWidth - 10,
         (panelRect ? panelRect.right : trigRect?.right || 200) + 10

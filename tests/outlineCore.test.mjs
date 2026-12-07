@@ -5,6 +5,10 @@ import {
   stripInlineMarkdown,
   enforcePinnedPositions,
   createDefaultNoteAnchorSpec,
+  computeNoteBorderScreenRect,
+  getDefaultNoteBorderVisible,
+  isNoteAnchorBorderVisible,
+  setDefaultNoteBorderVisible,
   resolveOutlineScrollTarget,
   jumpToOutlineItem,
 } from "../src/outlineCore.js";
@@ -198,4 +202,65 @@ test("Issue #4 regression: clicking different headings in one long text box scro
   assert.equal(scrollCalls[2].target, frameEl);
   assert.equal(scrollCalls[3].target, tableEl);
   assert.equal(resolveOutlineScrollTarget(frameItem, frameEl), frameEl);
+});
+
+test("Feature #1: OneNote starting note border visibility preference & screen geometry", () => {
+  const prevStorage = globalThis.localStorage;
+  const map = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+  };
+  try {
+    assert.equal(getDefaultNoteBorderVisible(), true);
+    const specDefault = createDefaultNoteAnchorSpec({ id: "n_def", x: 72, y: 112 });
+    assert.equal(specDefault.customData.showBorder, true);
+    assert.equal(isNoteAnchorBorderVisible(specDefault), true);
+
+    // Legacy note anchor without showBorder field defaults to visible
+    const legacy = {
+      id: "n_old",
+      type: "text",
+      x: 72,
+      y: 112,
+      customData: { isNoteAnchor: true },
+    };
+    assert.equal(isNoteAnchorBorderVisible(legacy), true);
+
+    // Toggling off hides border and persists default for new notes
+    setDefaultNoteBorderVisible(false);
+    assert.equal(getDefaultNoteBorderVisible(), false);
+    const specHidden = createDefaultNoteAnchorSpec({ id: "n_hid" });
+    assert.equal(specHidden.customData.showBorder, false);
+    assert.equal(isNoteAnchorBorderVisible(specHidden), false);
+
+    // Geometry adds OneNote padding and grows with tall multi-line text
+    const rectPlaceholder = computeNoteBorderScreenRect(specDefault, {
+      scrollX: 0,
+      scrollY: 0,
+      zoom: 1,
+    });
+    assert.equal(rectPlaceholder.left, 72 - 14);
+    assert.equal(rectPlaceholder.top, 112 - 20);
+    assert.ok(rectPlaceholder.height >= 132 + 36);
+
+    const tallNote = {
+      ...specDefault,
+      width: 640,
+      height: 400,
+      customData: { ...specDefault.customData, isPlaceholder: false },
+    };
+    const rectZoomed = computeNoteBorderScreenRect(tallNote, {
+      scrollX: 10,
+      scrollY: 20,
+      zoom: 1.5,
+    });
+    assert.equal(rectZoomed.left, (72 - 14 + 10) * 1.5);
+    assert.equal(rectZoomed.width, (640 + 28) * 1.5);
+    assert.equal(rectZoomed.height, (400 + 36) * 1.5);
+  } finally {
+    if (prevStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevStorage;
+  }
 });

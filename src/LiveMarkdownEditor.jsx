@@ -20,8 +20,11 @@ import {
   renderCodePreHtml,
   renumberOrderedLists,
   setLineBlockType,
+  syncOrderedLineAttrs,
   tryLiveMarkdownRule,
 } from "./richMarkdownDom";
+
+const BOUND_TEXT_PADDING = 5;
 
 function getEditingElement(api) {
   if (!api) return null;
@@ -30,6 +33,35 @@ function getEditingElement(api) {
   if (!id) return null;
   const elements = api.getSceneElementsIncludingDeleted();
   return elements.find((el) => el.id === id && !el.isDeleted) || null;
+}
+
+function getBoundContainerInnerHorizontal(container, textEl) {
+  if (!container) return null;
+  const w = Math.abs(container.width || 0);
+  if (container.type === "arrow" || container.type === "line") {
+    const maxWidth = Math.max(0.7 * w, (textEl?.fontSize || 20) * 11);
+    return { kind: "linear", maxWidth };
+  }
+  if (container.type === "ellipse") {
+    const innerLeft =
+      container.x + BOUND_TEXT_PADDING + (w / 2) * (1 - Math.SQRT2 / 2);
+    const maxWidth = Math.max(
+      16,
+      Math.round((w / 2) * Math.SQRT2) - BOUND_TEXT_PADDING * 2
+    );
+    return { kind: "shape", innerLeft, maxWidth };
+  }
+  if (container.type === "diamond") {
+    const innerLeft = container.x + BOUND_TEXT_PADDING + w / 4;
+    const maxWidth = Math.max(
+      16,
+      Math.round(w / 2) - BOUND_TEXT_PADDING * 2
+    );
+    return { kind: "shape", innerLeft, maxWidth };
+  }
+  const innerLeft = container.x + BOUND_TEXT_PADDING;
+  const maxWidth = Math.max(16, w - BOUND_TEXT_PADDING * 2);
+  return { kind: "shape", innerLeft, maxWidth };
 }
 
 function isCaretAtStartOf(container, range) {
@@ -66,7 +98,7 @@ function makeLineDiv(blockKind, indent = 0, fragment = null, orderNum = 1) {
     div.classList.add("md-live-bullet");
   } else if (blockKind === "ordered") {
     div.classList.add("md-live-ordered");
-    div.setAttribute("data-order", String(Math.max(1, orderNum || 1)));
+    syncOrderedLineAttrs(div, Math.max(1, orderNum || 1), indent);
   } else if (blockKind === "quote") {
     div.classList.add("md-live-quote");
   } else if (blockKind === "task") {
@@ -202,27 +234,85 @@ export default function LiveMarkdownEditor({
 
   const computeMirrorStyle = useCallback((ta) => {
     if (!ta) return null;
-    const editingEl = getEditingElement(apiRef.current);
+    const curApi = apiRef.current;
+    const appState = curApi?.getAppState?.();
+    const editingEl = getEditingElement(curApi);
     const isBound = Boolean(editingEl?.containerId);
+    const container = isBound
+      ? (curApi?.getSceneElementsIncludingDeleted?.() || []).find(
+          (el) => el && !el.isDeleted && el.id === editingEl.containerId
+        ) || null
+      : null;
     const st = ta.style;
     const isPlaceholderInk = Boolean(editingEl?.customData?.isPlaceholder);
+    const zoom = appState?.zoom?.value || 1;
+    const scrollX = appState?.scrollX || 0;
+    const isLinearContainer =
+      container && (container.type === "arrow" || container.type === "line");
+    const angle =
+      (!container || isLinearContainer ? editingEl?.angle : container.angle) || 0;
+    const isRotated = Math.abs(angle) > 0.001;
+    const textAlign = st.textAlign || editingEl?.textAlign || "left";
+    const parsedTaW = parseFloat(st.width) || editingEl?.width || 24;
+    const isFixedWidthUnbound = !isBound && editingEl?.autoResize === false;
+
+    let left = st.left || "0px";
+    const top = st.top || "0px";
+    let width = isBound ? st.width : isFixedWidthUnbound ? `${parsedTaW + 2}px` : "auto";
+    let minWidth = st.width || "24px";
+    let transform = st.transform || "none";
+    // Excalidraw's K5 transform assumes default center transform-origin (50% 50%).
+    let transformOrigin = st.transformOrigin || "50% 50%";
+
+    if (!isRotated) {
+      // Pin top-left at exact viewport coords and scale cleanly without K5 center-offset drift.
+      transformOrigin = "top left";
+      transform = Math.abs(zoom - 1) < 1e-4 ? "none" : `scale(${zoom})`;
+
+      if (isBound && container) {
+        const boxInfo = getBoundContainerInnerHorizontal(container, editingEl);
+        if (boxInfo?.kind === "shape") {
+          const effectiveW = Math.max(boxInfo.maxWidth, parsedTaW, editingEl?.width || 0);
+          left = `${(boxInfo.innerLeft + scrollX) * zoom}px`;
+          width = `${effectiveW}px`;
+          minWidth = `${effectiveW}px`;
+        } else if (boxInfo?.kind === "linear") {
+          const effectiveW = Math.max(boxInfo.maxWidth, parsedTaW, editingEl?.width || 0);
+          const extra = effectiveW - parsedTaW;
+          if (extra > 0.5) {
+            const baseLeftPx = parseFloat(st.left) || 0;
+            const shift =
+              textAlign === "center"
+                ? (extra / 2) * zoom
+                : textAlign === "right"
+                  ? extra * zoom
+                  : 0;
+            left = `${baseLeftPx - shift}px`;
+          }
+          width = `${effectiveW}px`;
+          minWidth = `${effectiveW}px`;
+        }
+      }
+    }
+
+    const wraps = isBound || isFixedWidthUnbound;
     return {
-      left: st.left || "0px",
-      top: st.top || "0px",
-      transform: st.transform || "none",
-      transformOrigin: st.transformOrigin || "top left",
+      left,
+      top,
+      transform,
+      transformOrigin,
       fontFamily: st.fontFamily || undefined,
       fontSize: st.fontSize || "20px",
       lineHeight: st.lineHeight || "1.25",
-      textAlign: st.textAlign || "left",
+      textAlign,
       color: isPlaceholderInk ? "#1e1e1e" : st.color || "#1e1e1e",
       opacity: st.opacity || "1",
       filter: st.filter || "var(--theme-filter)",
-      minWidth: st.width || "24px",
+      minWidth,
       minHeight: st.height || "1.25em",
-      width: isBound ? st.width : "auto",
-      whiteSpace: isBound ? "pre-wrap" : "pre",
-      wordBreak: isBound ? "break-word" : "normal",
+      width,
+      whiteSpace: wraps ? "pre-wrap" : "pre",
+      wordBreak: wraps ? "break-word" : "normal",
     };
   }, []);
 
@@ -1068,6 +1158,7 @@ export default function LiveMarkdownEditor({
           } else {
             for (const n of insertedNodes) editor.appendChild(n);
           }
+          renumberOrderedLists(editor);
           const lastNode = insertedNodes[insertedNodes.length - 1];
           const isCodeBlock = lastNode?.getAttribute?.("data-md-codeblock") === "1";
           const targetCell = lastNode?.querySelector?.("td:last-child, th:last-child");

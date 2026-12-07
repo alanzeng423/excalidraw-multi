@@ -1,6 +1,6 @@
 import rough from "roughjs";
 import { getElementFontFamilyStr } from "./cjkFonts";
-import { parseMarkdownLine } from "./nativeMarkdown";
+import { formatOrderedMarker, parseMarkdownLine } from "./nativeMarkdown";
 import {
   getCellAnchor,
   normalizeTableData,
@@ -31,7 +31,11 @@ function measureLineSpans(ctx, parsed, baseFontSize, fontFamily) {
   let prefixW = (parsed.indent || 0) * fontSize * 0.8;
   if (parsed.prefixType === "quote") prefixW += fontSize * 0.65;
   else if (parsed.prefixType === "bullet") prefixW += fontSize * 0.8;
-  else if (
+  else if (parsed.prefixType === "ordered") {
+    const label = formatOrderedMarker(parsed.orderNum, parsed.indent);
+    ctx.font = buildFont(fontSize, fontFamily, {});
+    prefixW += Math.max(fontSize * 1.25, ctx.measureText(label).width + fontSize * 0.34);
+  } else if (
     parsed.prefixType === "task-unchecked" ||
     parsed.prefixType === "task-checked"
   ) {
@@ -329,6 +333,14 @@ export function drawCanvasTable(ctx, element) {
           ctx.beginPath();
           ctx.arc(startX + indentPx + fs * 0.3, baselineY - fs * 0.3, 2, 0, Math.PI * 2);
           ctx.fill();
+        } else if (parsed.prefixType === "ordered") {
+          ctx.font = buildFont(fs, fontFamily, {});
+          ctx.fillStyle = baseInk;
+          ctx.fillText(
+            formatOrderedMarker(parsed.orderNum, parsed.indent),
+            startX + indentPx,
+            baselineY
+          );
         } else if (
           parsed.prefixType === "task-unchecked" ||
           parsed.prefixType === "task-checked"
@@ -573,6 +585,17 @@ export function appendSvgTable(doc, svgNS, group, element) {
           dot.setAttribute("r", "2");
           dot.setAttribute("fill", baseInk);
           inner.appendChild(dot);
+        } else if (parsed.prefixType === "ordered") {
+          const numEl = doc.createElementNS(svgNS, "text");
+          numEl.setAttribute("x", String(startX + indentPx));
+          numEl.setAttribute("y", String(baselineY));
+          numEl.setAttribute("font-family", fontFamily);
+          numEl.setAttribute("font-size", `${fs}px`);
+          numEl.setAttribute("fill", baseInk);
+          numEl.setAttribute("text-anchor", "start");
+          numEl.setAttribute("style", "white-space: pre;");
+          numEl.textContent = formatOrderedMarker(parsed.orderNum, parsed.indent);
+          inner.appendChild(numEl);
         } else if (parsed.prefixType === "quote") {
           const bar = doc.createElementNS(svgNS, "rect");
           bar.setAttribute("x", String(startX + indentPx));

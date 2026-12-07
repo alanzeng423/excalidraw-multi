@@ -481,9 +481,10 @@ export function parseMarkdownLine(rawLine, inheritedStyle = {}) {
  * When Excalidraw wraps a single paragraph across multiple visual lines (e.g. inside
  * a shape container), an inline tag like `{c:red}long wrapped text{/c}` or `**bold text**`
  * may open on one line and close on a subsequent line. This helper balances those tags
- * per visual line so every wrapped line renders with the intended inline style.
+ * per visual line so every wrapped line renders with the intended inline style without
+ * producing empty delimiter pairs (such as `****`) or space-padded symmetric markers.
  */
-function balanceWrappedLines(lines) {
+export function balanceWrappedLines(lines) {
   if (!Array.isArray(lines) || lines.length <= 1) return lines;
   const joined = lines.join("\n");
   if (
@@ -495,9 +496,27 @@ function balanceWrappedLines(lines) {
     return lines;
   }
 
+  const SYMMETRIC_TOKENS = ["***", "**", "~~", "=="];
   const out = [];
-  const openStack = []; // { open: string, close: string, tag: string }
+  // Each item: { open, close, tag, symmetric, emitted }
+  const openStack = [];
   let inCodeFence = false;
+
+  const flushPendingOpens = (isWhitespace) => {
+    let emittedStr = "";
+    for (let s = 0; s < openStack.length; s += 1) {
+      const item = openStack[s];
+      if (item.emitted) continue;
+      // Do not open symmetric tokens (**, ~~, ==, ***) right before whitespace,
+      // because parseInlineSpans rejects leading space after symmetric openers.
+      if (isWhitespace && item.symmetric) {
+        break;
+      }
+      emittedStr += item.open;
+      item.emitted = true;
+    }
+    return emittedStr;
+  };
 
   for (let li = 0; li < lines.length; li += 1) {
     const raw = lines[li];
@@ -512,28 +531,43 @@ function balanceWrappedLines(lines) {
     }
     const remainingText = lines.slice(li + 1).join("\n");
 
-    // Re-open tags carried over from previous line
-    const prefix = openStack.map((item) => item.open).join("");
+    // Reset per-line emission tracking for carried-over tags
+    for (const item of openStack) {
+      item.emitted = false;
+    }
+
+    let lineBuf = "";
     let i = 0;
     const len = raw.length;
     while (i < len) {
       if (raw[i] === "\\" && i + 1 < len) {
+        lineBuf += flushPendingOpens(false);
+        lineBuf += raw.slice(i, i + 2);
         i += 2;
         continue;
       }
       if (raw[i] === "`") {
         const end = raw.indexOf("`", i + 1);
         if (end > i + 1) {
+          lineBuf += flushPendingOpens(false);
+          lineBuf += raw.slice(i, end + 1);
           i = end + 1;
           continue;
         }
       }
 
-      // Check closing tag against top of stack
+      // Check closing tag against openStack (top-down)
       let matchedClose = false;
       for (let s = openStack.length - 1; s >= 0; s -= 1) {
-        const closeTok = openStack[s].close;
+        const item = openStack[s];
+        const closeTok = item.close;
         if (raw.startsWith(closeTok, i)) {
+          // If this tag was already emitted on this line, emit its closing delimiter.
+          // Otherwise it closed before any content appeared on this line (e.g. closing
+          // delimiter wrapped to line start), so drop both open & close cleanly.
+          if (item.emitted) {
+            lineBuf += closeTok;
+          }
           openStack.splice(s, 1);
           i += closeTok.length;
           matchedClose = true;
@@ -551,21 +585,40 @@ function balanceWrappedLines(lines) {
           const closeTok = `{/${m[1]}}`;
           const restOfLine = raw.slice(i + m[0].length);
           if (restOfLine.includes(closeTok) || remainingText.includes(closeTok)) {
-            openStack.push({ open: m[0], close: closeTok, tag: m[1] });
+            openStack.push({
+              open: m[0],
+              close: closeTok,
+              tag: m[1],
+              symmetric: false,
+              emitted: false,
+            });
             i += m[0].length;
             continue;
           }
         }
       }
 
-      // Check symmetric tokens **, ~~, ==
+      // Check symmetric tokens ***, **, ~~, ==
       let matchedSym = false;
-      for (const tok of ["**", "~~", "=="]) {
+      for (const tok of SYMMETRIC_TOKENS) {
         if (raw.startsWith(tok, i)) {
-          const restOfLine = raw.slice(i + tok.length);
-          if (restOfLine.includes(tok) || remainingText.includes(tok)) {
-            openStack.push({ open: tok, close: tok, tag: tok });
-            i += tok.length;
+          const afterIdx = i + tok.length;
+          // Allow opening either at end-of-line (wrapped right after delimiter)
+          // or when followed by a non-whitespace character.
+          const validStart = afterIdx === len || !/\s/.test(raw[afterIdx]);
+          const restOfLine = raw.slice(afterIdx);
+          if (
+            validStart &&
+            (restOfLine.includes(tok) || remainingText.includes(tok))
+          ) {
+            openStack.push({
+              open: tok,
+              close: tok,
+              tag: tok,
+              symmetric: true,
+              emitted: false,
+            });
+            i = afterIdx;
             matchedSym = true;
             break;
           }
@@ -573,14 +626,32 @@ function balanceWrappedLines(lines) {
       }
       if (matchedSym) continue;
 
+      const ch = raw[i];
+      lineBuf += flushPendingOpens(/\s/.test(ch));
+      lineBuf += ch;
       i += 1;
     }
 
-    const suffix = [...openStack]
-      .reverse()
-      .map((item) => item.close)
-      .join("");
-    out.push(prefix + raw + suffix);
+    const emittedOpen = openStack.filter((item) => item.emitted);
+    if (emittedOpen.length > 0) {
+      const suffix = [...emittedOpen]
+        .reverse()
+        .map((item) => item.close)
+        .join("");
+      const hasSymmetric = emittedOpen.some((item) => item.symmetric);
+      if (hasSymmetric) {
+        const wsMatch = lineBuf.match(/(\s+)$/);
+        if (wsMatch) {
+          const trailWs = wsMatch[1];
+          lineBuf = lineBuf.slice(0, -trailWs.length) + suffix + trailWs;
+        } else {
+          lineBuf += suffix;
+        }
+      } else {
+        lineBuf += suffix;
+      }
+    }
+    out.push(lineBuf);
   }
 
   return out;
@@ -850,13 +921,83 @@ function measureMarkdownTable(ctx, block, fontSize, fontFamily, lineHeightPx) {
 
 const LIST_INDENT_STEP_EM = 1.15;
 
+function toLowerAlpha(num) {
+  let n = Math.max(1, Math.floor(num || 1));
+  let out = "";
+  while (n > 0) {
+    n -= 1;
+    out = String.fromCharCode(97 + (n % 26)) + out;
+    n = Math.floor(n / 26);
+  }
+  return out;
+}
+
+const ROMAN_PAIRS = [
+  [1000, "m"],
+  [900, "cm"],
+  [500, "d"],
+  [400, "cd"],
+  [100, "c"],
+  [90, "xc"],
+  [50, "l"],
+  [40, "xl"],
+  [10, "x"],
+  [9, "ix"],
+  [5, "v"],
+  [4, "iv"],
+  [1, "i"],
+];
+
+function toLowerRoman(num) {
+  let n = Math.max(1, Math.floor(num || 1));
+  if (n >= 4000) return String(n);
+  let out = "";
+  for (const [val, sym] of ROMAN_PAIRS) {
+    while (n >= val) {
+      out += sym;
+      n -= val;
+    }
+  }
+  return out;
+}
+
+/**
+ * Formats an ordered list marker based on nesting level (3-level cycle symmetric
+ * with unordered bullets • -> ◦ -> ▪):
+ *  - indent % 3 === 0: 1. 2. 3.
+ *  - indent % 3 === 1: a. b. c. ... z. aa. ab.
+ *  - indent % 3 === 2: i. ii. iii. iv. ...
+ */
+export function formatOrderedMarker(orderNum, indent = 0) {
+  const n = Math.max(1, Math.floor(Number(orderNum) || 1));
+  const level = Math.max(0, Math.floor(Number(indent) || 0)) % 3;
+  if (level === 1) return `${toLowerAlpha(n)}.`;
+  if (level === 2) return `${toLowerRoman(n)}.`;
+  return `${n}.`;
+}
+
+/**
+ * Shared em-width estimate for an ordered marker so Canvas measurement and
+ * LiveMarkdownEditor CSS padding stay closely aligned across `1.`, `a.`, `viii.`.
+ */
+export function getOrderedPrefixEm(label) {
+  const s = String(label || "1.");
+  let w = 0;
+  for (const ch of s) {
+    if (ch === "." || ch === "i" || ch === "l") w += 0.28;
+    else if (ch === "m" || ch === "w") w += 0.78;
+    else w += 0.54;
+  }
+  return Math.max(1.25, Number((w + 0.34).toFixed(2)));
+}
+
 function getOrderedPrefixWidth(parsed, fontSize, ctx, fontFamily) {
-  const label = `${parsed.orderNum || 1}.`;
+  const label = formatOrderedMarker(parsed.orderNum, parsed.indent);
   if (ctx && fontFamily) {
     ctx.font = buildCtxFont(fontSize, fontFamily, {});
     return Math.max(fontSize * 1.25, ctx.measureText(label).width + fontSize * 0.34);
   }
-  return Math.max(fontSize * 1.25, label.length * fontSize * 0.62 + fontSize * 0.34);
+  return fontSize * getOrderedPrefixEm(label);
 }
 
 function getPrefixWidth(parsed, fontSize, ctx = null, fontFamily = null) {
@@ -1314,7 +1455,11 @@ function drawCanvasText(ctx, element, rawLines, opts) {
     } else if (parsed.prefixType === "ordered") {
       ctx.font = buildCtxFont(fontSize, fontFamilyStr, {});
       ctx.fillStyle = element.strokeColor;
-      ctx.fillText(`${parsed.orderNum || 1}.`, startX + indentPx, baselineY);
+      ctx.fillText(
+        formatOrderedMarker(parsed.orderNum, parsed.indent),
+        startX + indentPx,
+        baselineY
+      );
     } else if (
       parsed.prefixType === "task-unchecked" ||
       parsed.prefixType === "task-checked"
@@ -1752,7 +1897,7 @@ function appendSvgText(doc, svgNS, group, element, rawLines, opts) {
       numEl.setAttribute("fill", element.strokeColor);
       numEl.setAttribute("text-anchor", "start");
       numEl.setAttribute("style", "white-space: pre;");
-      numEl.textContent = `${parsed.orderNum || 1}.`;
+      numEl.textContent = formatOrderedMarker(parsed.orderNum, parsed.indent);
       group.appendChild(numEl);
     } else if (
       parsed.prefixType === "task-unchecked" ||

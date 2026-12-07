@@ -14,6 +14,64 @@ export const NOTE_ANCHOR_Y = 112;
 export const NOTE_PLACEHOLDER_COLOR_LIGHT = "#8a8a9c";
 export const NOTE_PLACEHOLDER_COLOR_DARK = "#8b8ba0";
 
+const NOTE_BORDER_STORAGE_KEY = "excalidraw-multi:note-border";
+
+export function getDefaultNoteBorderVisible() {
+  try {
+    const saved = localStorage.getItem(NOTE_BORDER_STORAGE_KEY);
+    if (saved === "0") return false;
+    if (saved === "1") return true;
+  } catch {}
+  return true;
+}
+
+export function setDefaultNoteBorderVisible(visible) {
+  const next = Boolean(visible);
+  try {
+    localStorage.setItem(NOTE_BORDER_STORAGE_KEY, next ? "1" : "0");
+  } catch {}
+  return next;
+}
+
+export function isNoteAnchorBorderVisible(el) {
+  if (!el || el.isDeleted || !el.customData?.isNoteAnchor) return false;
+  return el.customData.showBorder !== false;
+}
+
+/**
+ * Computes screen-space rectangle for the OneNote-style subtle border overlay
+ * around the default starting note box. Keeps a comfortable minimum writing box
+ * in placeholder mode and grows naturally as the user types.
+ */
+export function computeNoteBorderScreenRect(noteEl, viewport) {
+  if (!noteEl || !viewport) return null;
+  const zoom = Number(viewport.zoom) || 1;
+  const scrollX = Number(viewport.scrollX) || 0;
+  const scrollY = Number(viewport.scrollY) || 0;
+  const isPlaceholder = Boolean(noteEl.customData?.isPlaceholder);
+
+  const padX = 14;
+  const padTop = 20;
+  const padBottom = 16;
+  const innerW = Math.max(Number(noteEl.width) || 0, isPlaceholder ? 480 : 320);
+  const innerH = Math.max(Number(noteEl.height) || 0, isPlaceholder ? 132 : 76);
+
+  const sceneLeft = (Number(noteEl.x) || 0) - padX;
+  const sceneTop = (Number(noteEl.y) || 0) - padTop;
+  const sceneWidth = innerW + padX * 2;
+  const sceneHeight = innerH + padTop + padBottom;
+
+  return {
+    left: (sceneLeft + scrollX) * zoom,
+    top: (sceneTop + scrollY) * zoom,
+    width: Math.max(40, sceneWidth * zoom),
+    height: Math.max(36, sceneHeight * zoom),
+    headerHeight: Math.max(8, Math.min(18, 12 * zoom)),
+    borderRadius: Math.max(4, Math.min(12, 8 * zoom)),
+    angle: Number(noteEl.angle) || 0,
+  };
+}
+
 export function stripInlineMarkdown(raw) {
   let s = String(raw ?? "");
   s = s
@@ -285,6 +343,7 @@ export function createDefaultNoteAnchorSpec({
   isDark = false,
   x = NOTE_ANCHOR_X,
   y = NOTE_ANCHOR_Y,
+  showBorder = getDefaultNoteBorderVisible(),
 } = {}) {
   const placeholder = isZh ? NOTE_PLACEHOLDER_ZH : NOTE_PLACEHOLDER_EN;
   return {
@@ -309,6 +368,7 @@ export function createDefaultNoteAnchorSpec({
       pinned: true,
       pinnedX: x,
       pinnedY: y,
+      showBorder: Boolean(showBorder),
       cjkFont,
     },
   };

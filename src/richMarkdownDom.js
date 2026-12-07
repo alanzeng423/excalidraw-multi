@@ -1,6 +1,8 @@
 import {
   HIGHLIGHT_COLOR_PALETTE,
   TEXT_COLOR_PALETTE,
+  formatOrderedMarker,
+  getOrderedPrefixEm,
   parseMarkdownBlocks,
   resolveHighlightColor,
   resolveTextColor,
@@ -170,6 +172,17 @@ export function createBlankLiveTableHtml(opts = {}) {
 export const MAX_LIST_INDENT = 6;
 export const LIST_BLOCK_KINDS = new Set(["bullet", "ordered", "task"]);
 
+export function syncOrderedLineAttrs(lineEl, orderNum, indent) {
+  if (!lineEl) return;
+  const num = Math.max(1, parseInt(orderNum, 10) || 1);
+  const lvl = Math.max(0, Math.min(MAX_LIST_INDENT, parseInt(indent, 10) || 0));
+  const label = formatOrderedMarker(num, lvl);
+  const padEm = getOrderedPrefixEm(label);
+  lineEl.setAttribute("data-order", String(num));
+  lineEl.setAttribute("data-order-label", label);
+  lineEl.style.setProperty("--md-order-pad", `${padEm}em`);
+}
+
 export function applyLineIndent(lineEl, indent) {
   if (!lineEl) return 0;
   const clamped = Math.max(0, Math.min(MAX_LIST_INDENT, parseInt(indent, 10) || 0));
@@ -178,6 +191,13 @@ export function applyLineIndent(lineEl, indent) {
     lineEl.setAttribute("data-indent", String(clamped));
     lineEl.style.setProperty("--md-indent", String(clamped));
     lineEl.style.removeProperty("padding-left");
+    if (block === "ordered") {
+      syncOrderedLineAttrs(
+        lineEl,
+        lineEl.getAttribute("data-order") || "1",
+        clamped
+      );
+    }
   } else {
     lineEl.removeAttribute("data-indent");
     lineEl.style.removeProperty("--md-indent");
@@ -190,8 +210,8 @@ export function applyLineIndent(lineEl, indent) {
  * Recomputes sequential numbering for ordered list runs per nesting level.
  * E.g.:
  *   1. A
- *     1. B
- *     2. C
+ *     1. B (rendered as a.)
+ *     2. C (rendered as b.)
  *   2. D
  */
 export function renumberOrderedLists(rootEl) {
@@ -219,7 +239,7 @@ export function renumberOrderedLists(rootEl) {
       resetDeeperThan(indent);
       const nextNum = (counters.get(indent) || 0) + 1;
       counters.set(indent, nextNum);
-      child.setAttribute("data-order", String(nextNum));
+      syncOrderedLineAttrs(child, nextNum, indent);
     } else {
       // Bullet/task at this indent resets ordered lists at same or deeper indent
       for (const k of Array.from(counters.keys())) {
@@ -247,8 +267,12 @@ function blockLineToHtml(parsed) {
   }
   if (parsed.kind === "ordered") {
     const num = Math.max(1, parsed.orderNum || 1);
+    const label = formatOrderedMarker(num, indent);
+    const padEm = getOrderedPrefixEm(label);
+    const styleParts = [`--md-order-pad:${padEm}em`];
+    if (indent > 0) styleParts.unshift(`--md-indent:${indent}`);
     const inner = spansToHtml(parsed.spans) || "<br>";
-    return `<div class="md-live-line md-live-ordered" data-block="ordered" data-order="${num}" data-indent="${indent}"${indentStyle}>${inner}</div>`;
+    return `<div class="md-live-line md-live-ordered" data-block="ordered" data-order="${num}" data-order-label="${escapeHtml(label)}" data-indent="${indent}" style="${styleParts.join(";")}">${inner}</div>`;
   }
   if (parsed.kind === "task") {
     const checked = parsed.prefixType === "task-checked" ? "1" : "0";
@@ -564,6 +588,8 @@ export function setLineBlockType(
   lineEl.className = "md-live-line";
   lineEl.removeAttribute("data-checked");
   lineEl.removeAttribute("data-order");
+  lineEl.removeAttribute("data-order-label");
+  lineEl.style.removeProperty("--md-order-pad");
   lineEl.setAttribute("data-block", nextBlock);
 
   if (nextBlock === "h1" || nextBlock === "h2" || nextBlock === "h3") {
@@ -577,7 +603,8 @@ export function setLineBlockType(
     lineEl.innerHTML = bodyHtml;
   } else if (nextBlock === "ordered") {
     lineEl.classList.add("md-live-ordered");
-    lineEl.setAttribute("data-order", String(Math.max(1, orderNum || 1)));
+    const targetIndent = keepIndent ? prevIndent : 0;
+    syncOrderedLineAttrs(lineEl, Math.max(1, orderNum || 1), targetIndent);
     lineEl.innerHTML = bodyHtml;
   } else if (nextBlock === "task") {
     lineEl.classList.add("md-live-task");
