@@ -242,8 +242,8 @@ test("Feature #1: OneNote starting note border visibility preference & screen ge
       zoom: 1,
     });
     assert.equal(rectPlaceholder.left, 72 - 14);
-    assert.equal(rectPlaceholder.top, 112 - 20);
-    assert.ok(rectPlaceholder.height >= 132 + 36);
+    assert.equal(rectPlaceholder.top, 112 - 12);
+    assert.ok(rectPlaceholder.height >= 132 + 24);
 
     const tallNote = {
       ...specDefault,
@@ -258,7 +258,7 @@ test("Feature #1: OneNote starting note border visibility preference & screen ge
     });
     assert.equal(rectZoomed.left, (72 - 14 + 10) * 1.5);
     assert.equal(rectZoomed.width, (640 + 28) * 1.5);
-    assert.equal(rectZoomed.height, (400 + 36) * 1.5);
+    assert.equal(rectZoomed.height, (400 + 24) * 1.5);
   } finally {
     if (prevStorage === undefined) delete globalThis.localStorage;
     else globalThis.localStorage = prevStorage;

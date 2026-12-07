@@ -51,8 +51,8 @@ export function computeNoteBorderScreenRect(noteEl, viewport) {
   const isPlaceholder = Boolean(noteEl.customData?.isPlaceholder);
 
   const padX = 14;
-  const padTop = 20;
-  const padBottom = 16;
+  const padTop = 12;
+  const padBottom = 12;
   const innerW = Math.max(Number(noteEl.width) || 0, isPlaceholder ? 480 : 320);
   const innerH = Math.max(Number(noteEl.height) || 0, isPlaceholder ? 132 : 76);
 
@@ -66,8 +66,6 @@ export function computeNoteBorderScreenRect(noteEl, viewport) {
     top: (sceneTop + scrollY) * zoom,
     width: Math.max(40, sceneWidth * zoom),
     height: Math.max(36, sceneHeight * zoom),
-    headerHeight: Math.max(8, Math.min(18, 12 * zoom)),
-    borderRadius: Math.max(4, Math.min(12, 8 * zoom)),
     angle: Number(noteEl.angle) || 0,
   };
 }

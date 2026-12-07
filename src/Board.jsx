@@ -2343,7 +2343,7 @@ function BoardCanvas({ id }) {
             className={`note-anchor-bar ${isDark ? "is-dark" : ""}`}
             style={{
               left: `${Math.max(16, noteAnchorState.left)}px`,
-              top: `${Math.max(70, noteAnchorState.top - (noteAnchorState.showBorder ? 58 : 40))}px`,
+              top: `${Math.max(70, noteAnchorState.top - (noteAnchorState.showBorder ? 48 : 40))}px`,
             }}
             onPointerDown={(e) => e.stopPropagation()}
           >

@@ -2515,7 +2515,7 @@ body.is-marquee-selecting * {
   min-width: 34px !important;
 }
 
-/* OneNote-style subtle gray border overlay around the default starting note box */
+/* Minimalist sharp-corner gray border overlay around the default starting note box */
 .note-anchor-border-layer {
   position: absolute;
   inset: 0;
@@ -2527,75 +2527,32 @@ body.is-marquee-selecting * {
 .note-anchor-frame {
   position: absolute;
   box-sizing: border-box;
-  border: 1px solid rgba(138, 138, 156, 0.34);
-  background: rgba(138, 138, 156, 0.025);
-  box-shadow: 0 1px 4px rgba(15, 15, 28, 0.04);
+  border: 1px solid #bbb;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   transform-origin: top left;
-  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+  transition: border-color 0.14s ease;
 }
 
 .note-anchor-frame.is-selected {
-  border-color: rgba(116, 116, 138, 0.56);
-  background: rgba(138, 138, 156, 0.04);
+  border-color: #9e9eaa;
 }
 
 .note-anchor-frame.is-editing {
-  border-color: rgba(105, 101, 219, 0.55);
-  box-shadow: 0 0 0 2px rgba(105, 101, 219, 0.08);
-  background: rgba(105, 101, 219, 0.015);
-}
-
-.note-anchor-frame-top {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-bottom: 1px solid rgba(138, 138, 156, 0.18);
-  background: rgba(138, 138, 156, 0.065);
-  border-radius: inherit;
-  border-bottom-left-radius: 0;
-  border-bottom-right-radius: 0;
-}
-
-.note-anchor-frame-grip {
-  width: 28px;
-  height: 3px;
-  border-radius: 999px;
-  background: rgba(138, 138, 156, 0.42);
-}
-
-.note-anchor-frame.is-editing .note-anchor-frame-top {
-  border-bottom-color: rgba(105, 101, 219, 0.22);
-  background: rgba(105, 101, 219, 0.07);
-}
-
-.note-anchor-frame.is-editing .note-anchor-frame-grip {
-  background: rgba(105, 101, 219, 0.52);
+  border-color: #6965db;
 }
 
 .note-anchor-frame.is-dark {
-  border-color: rgba(176, 176, 198, 0.26);
-  background: rgba(255, 255, 255, 0.018);
-  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.22);
+  border-color: #555562;
 }
 
 .note-anchor-frame.is-dark.is-selected {
-  border-color: rgba(196, 196, 218, 0.46);
-  background: rgba(255, 255, 255, 0.03);
+  border-color: #78788a;
 }
 
 .note-anchor-frame.is-dark.is-editing {
-  border-color: rgba(168, 165, 255, 0.58);
-  box-shadow: 0 0 0 2px rgba(168, 165, 255, 0.12);
-}
-
-.note-anchor-frame.is-dark .note-anchor-frame-top {
-  border-bottom-color: rgba(176, 176, 198, 0.16);
-  background: rgba(255, 255, 255, 0.04);
-}
-
-.note-anchor-frame.is-dark .note-anchor-frame-grip {
-  background: rgba(186, 186, 206, 0.36);
+  border-color: #a8a5ff;
 }
 
 /* OneNote-style floating pin/edit helper bar above selected starting note box */

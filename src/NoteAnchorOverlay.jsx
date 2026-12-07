@@ -41,23 +41,15 @@ export default function NoteAnchorOverlay({ busRef, isDark = false }) {
       <div
         className={`note-anchor-frame ${isDark ? "is-dark" : ""} ${
           payload.editing ? "is-editing" : payload.selected ? "is-selected" : ""
-        } ${payload.note.customData?.isPlaceholder ? "is-placeholder" : ""}`}
+        }`}
         style={{
           left: `${rect.left}px`,
           top: `${rect.top}px`,
           width: `${rect.width}px`,
           height: `${rect.height}px`,
-          borderRadius: `${rect.borderRadius}px`,
           transform: isRotated ? `rotate(${rect.angle}rad)` : undefined,
         }}
-      >
-        <div
-          className="note-anchor-frame-top"
-          style={{ height: `${rect.headerHeight}px` }}
-        >
-          <span className="note-anchor-frame-grip" />
-        </div>
-      </div>
+      />
     </div>
   );
 }
