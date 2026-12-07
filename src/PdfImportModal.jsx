@@ -8,8 +8,9 @@ const LAYOUT_OPTIONS = [
 ];
 
 const SCALE_OPTIONS = [
-  { value: 1.5, zh: "标准（1.5x）", en: "Standard (1.5x)" },
-  { value: 2, zh: "高清（2x）", en: "HD (2x)" },
+  { value: 2, zh: "标准（2x）", en: "Standard (2x)" },
+  { value: 3, zh: "高清（3x）", en: "HD (3x)" },
+  { value: 4, zh: "超清（4x）", en: "Ultra (4x)" },
 ];
 
 export default function PdfImportModal({
@@ -30,7 +31,7 @@ export default function PdfImportModal({
   const [rangeMode, setRangeMode] = useState("all"); // "all" | "custom"
   const [customRange, setCustomRange] = useState("");
   const [layout, setLayout] = useState("vertical");
-  const [scale, setScale] = useState(1.5);
+  const [scale, setScale] = useState(3);
   const [locked, setLocked] = useState(true);
   const [addPageHeadings, setAddPageHeadings] = useState(true);
   const [importing, setImporting] = useState(false);

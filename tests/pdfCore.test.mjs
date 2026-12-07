@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildPdfCanvasElements,
   computePdfPageLayout,
+  computePdfRenderScale,
   isPdfFile,
   parsePageRange,
   stripPdfExtension,
@@ -115,4 +116,18 @@ test("buildPdfCanvasElements produces locked images, BinaryFiles, and outline-co
     outline.map((o) => o.text),
     ["第 1 页", "第 2 页"]
   );
+});
+
+test("computePdfRenderScale preserves 3x/4x for standard pages and clamps giant pages safely", () => {
+  // Standard A4 stays full 3x and 4x without premature clamping
+  assert.equal(computePdfRenderScale(595, 842, 3), 3);
+  assert.equal(computePdfRenderScale(595, 842, 4), 4);
+  // 16:9 slide (960x540) reaches 4K at 4x
+  assert.equal(computePdfRenderScale(960, 540, 4), 4);
+  // Giant wide sheet clamps by maxSide (4096)
+  const wideScale = computePdfRenderScale(1920, 1080, 4);
+  assert.ok(Math.abs(wideScale * 1920 - 4096) < 0.01);
+  // Giant square sheet clamps by maxArea (16M px)
+  const squareScale = computePdfRenderScale(2000, 2000, 4);
+  assert.ok(Math.abs(squareScale * 2000 - 4000) < 0.01);
 });

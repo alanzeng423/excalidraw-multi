@@ -1,21 +1,40 @@
 import * as pdfjsLib from "pdfjs-dist";
-import { buildPdfCanvasElements } from "./pdfCore";
+import {
+  buildPdfCanvasElements,
+  computePdfRenderScale,
+  PDF_MAX_CANVAS_AREA,
+  PDF_MAX_CANVAS_SIDE,
+} from "./pdfCore";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.js";
 
-const MAX_CANVAS_SIDE = 3200;
+// ~2.5 MiB binary threshold in base64 DataURL length before falling back from lossless PNG to high-quality WebP/JPEG
+const MAX_PNG_DATAURL_LENGTH = 3_400_000;
 
 function encodeCanvasPage(canvas) {
+  let png = "";
   try {
-    const webp = canvas.toDataURL("image/webp", 0.9);
+    png = canvas.toDataURL("image/png");
+    if (png && png.startsWith("data:image/png") && png.length <= MAX_PNG_DATAURL_LENGTH) {
+      return { mimeType: "image/png", dataURL: png };
+    }
+  } catch {}
+
+  try {
+    const webp = canvas.toDataURL("image/webp", 0.95);
     if (webp && webp.startsWith("data:image/webp")) {
+      if (png && png.length <= webp.length) {
+        return { mimeType: "image/png", dataURL: png };
+      }
       return { mimeType: "image/webp", dataURL: webp };
     }
   } catch {}
-  return {
-    mimeType: "image/jpeg",
-    dataURL: canvas.toDataURL("image/jpeg", 0.92),
-  };
+
+  const jpeg = canvas.toDataURL("image/jpeg", 0.95);
+  if (png && png.length <= jpeg.length) {
+    return { mimeType: "image/png", dataURL: png };
+  }
+  return { mimeType: "image/jpeg", dataURL: jpeg };
 }
 
 export async function inspectPdfFile(file) {
@@ -43,7 +62,7 @@ export async function renderPdfPagesToExcalidraw(
   {
     fileName = "document.pdf",
     pageNumbers,
-    scale = 1.5,
+    scale = 3,
     layout = "vertical",
     startX = 72,
     startY = 120,
@@ -77,16 +96,18 @@ export async function renderPdfPagesToExcalidraw(
 
     const page = await pdfDoc.getPage(pageNumber);
     const baseVp = page.getViewport({ scale: 1 });
-    const clampedScale = Math.min(
-      scale,
-      MAX_CANVAS_SIDE / Math.max(baseVp.width, baseVp.height, 1)
-    );
+    const clampedScale = computePdfRenderScale(baseVp.width, baseVp.height, scale, {
+      maxSide: PDF_MAX_CANVAS_SIDE,
+      maxArea: PDF_MAX_CANVAS_AREA,
+    });
     const viewport = page.getViewport({ scale: clampedScale });
 
     canvas.width = Math.max(1, Math.floor(viewport.width));
     canvas.height = Math.max(1, Math.floor(viewport.height));
 
     // Paint clean white paper background so pages remain crisp in Dark Mode too
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 

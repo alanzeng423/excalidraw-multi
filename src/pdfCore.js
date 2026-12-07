@@ -80,6 +80,27 @@ export function parsePageRange(raw, totalPages) {
     : { valid: false, pages: [], error: "invalid_syntax" };
 }
 
+export const PDF_MAX_CANVAS_SIDE = 4096;
+export const PDF_MAX_CANVAS_AREA = 16_000_000;
+
+/**
+ * Clamp requested PDF rasterization scale against both max edge length and total
+ * pixel area (aligned with Excalidraw's ~16.7M px offscreen element cache limit).
+ */
+export function computePdfRenderScale(
+  baseWidth,
+  baseHeight,
+  requestedScale = 3,
+  { maxSide = PDF_MAX_CANVAS_SIDE, maxArea = PDF_MAX_CANVAS_AREA } = {}
+) {
+  const w = Math.max(1, Number(baseWidth) || 595);
+  const h = Math.max(1, Number(baseHeight) || 842);
+  const req = Math.max(0.5, Number(requestedScale) || 3);
+  const bySide = maxSide / Math.max(w, h);
+  const byArea = Math.sqrt(maxArea / (w * h));
+  return Math.min(req, bySide, byArea);
+}
+
 /**
  * Compute canvas placement for rendered PDF pages.
  * Each input item has `{ pageNumber, width, height }`.
@@ -214,7 +235,7 @@ export function buildPdfCanvasElements(
 
     files[fileId] = {
       id: fileId,
-      mimeType: page.mimeType || "image/jpeg",
+      mimeType: page.mimeType || "image/png",
       dataURL: page.dataURL,
       created: now,
       lastRetrieved: now,
