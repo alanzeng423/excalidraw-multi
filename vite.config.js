@@ -462,7 +462,7 @@ function excalidrawCustomFontsPlugin() {
       "utf8"
     );
 
-    // Copy self-hosted pdfjs-dist worker (.js for universal MIME safety), cmaps & standard_fonts
+    // Copy self-hosted pdfjs-dist worker (.js for universal MIME safety), cmaps, standard_fonts, wasm & iccs
     const pdfjsRoot = path.resolve(__dirname, "node_modules/pdfjs-dist");
     const destPdfjs = path.resolve(__dirname, "public/pdfjs");
     fs.mkdirSync(destPdfjs, { recursive: true });
@@ -471,7 +471,7 @@ function excalidrawCustomFontsPlugin() {
     if (fs.existsSync(srcWorker)) {
       fs.copyFileSync(srcWorker, dstWorker);
     }
-    for (const sub of ["cmaps", "standard_fonts"]) {
+    for (const sub of ["cmaps", "standard_fonts", "wasm", "iccs"]) {
       const srcDir = path.join(pdfjsRoot, sub);
       const dstDir = path.join(destPdfjs, sub);
       if (fs.existsSync(srcDir) && !fs.existsSync(dstDir)) {

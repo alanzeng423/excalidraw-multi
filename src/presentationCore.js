@@ -5,12 +5,54 @@
 
 const ROW_BAND_PX = 80;
 
-function compareReadingOrder(a, b) {
-  const dy = (a.y || 0) - (b.y || 0);
-  if (Math.abs(dy) > ROW_BAND_PX) return dy;
-  const dx = (a.x || 0) - (b.x || 0);
-  if (Math.abs(dx) > 1) return dx;
+function compareCanonicalYX(a, b) {
+  const dy = (Number(a.y) || 0) - (Number(b.y) || 0);
+  if (dy !== 0) return dy;
+  const dx = (Number(a.x) || 0) - (Number(b.x) || 0);
+  if (dx !== 0) return dx;
   return String(a.id || "").localeCompare(String(b.id || ""));
+}
+
+function compareCanonicalXY(a, b) {
+  const dx = (Number(a.x) || 0) - (Number(b.x) || 0);
+  if (dx !== 0) return dx;
+  const dy = (Number(a.y) || 0) - (Number(b.y) || 0);
+  if (dy !== 0) return dy;
+  return String(a.id || "").localeCompare(String(b.id || ""));
+}
+
+/**
+ * Deterministic, permutation-invariant reading order:
+ * 1. Canonical total sort by (y, x, id)
+ * 2. Group into rows anchored at each row's minimum y (within ROW_BAND_PX)
+ * 3. Sort each row strictly by (x, y, id)
+ */
+function sortFramesByReadingOrder(frames, rowBandPx = ROW_BAND_PX) {
+  if (frames.length <= 1) return [...frames];
+  const byY = [...frames].sort(compareCanonicalYX);
+  const rows = [];
+  let currentRow = [byY[0]];
+  let rowAnchorY = Number(byY[0].y) || 0;
+
+  for (let i = 1; i < byY.length; i += 1) {
+    const item = byY[i];
+    const itemY = Number(item.y) || 0;
+    if (itemY - rowAnchorY <= rowBandPx) {
+      currentRow.push(item);
+    } else {
+      rows.push(currentRow);
+      currentRow = [item];
+      rowAnchorY = itemY;
+    }
+  }
+  rows.push(currentRow);
+
+  const ordered = [];
+  for (const row of rows) {
+    row.sort(compareCanonicalXY);
+    ordered.push(...row);
+  }
+  return ordered;
 }
 
 export function isFrameElement(el) {
@@ -21,7 +63,7 @@ export function isFrameElement(el) {
 
 /**
  * Extracts frames from scene elements ordered by explicit `customData.slideOrder`
- * (when present) followed by natural reading order (top-to-bottom rows, left-to-right).
+ * (when present) followed by deterministic natural reading order (top-to-bottom rows, left-to-right).
  */
 export function extractOrderedFrames(
   elements,
@@ -29,16 +71,23 @@ export function extractOrderedFrames(
 ) {
   const frames = (Array.isArray(elements) ? elements : []).filter(isFrameElement);
 
-  const sorted = [...frames].sort((a, b) => {
-    const ao = a.customData?.slideOrder;
-    const bo = b.customData?.slideOrder;
-    const aHas = Number.isFinite(ao);
-    const bHas = Number.isFinite(bo);
-    if (aHas && bHas && ao !== bo) return ao - bo;
-    if (aHas && !bHas) return -1;
-    if (!aHas && bHas) return 1;
-    return compareReadingOrder(a, b);
+  const explicit = [];
+  const unplaced = [];
+  for (const frame of frames) {
+    if (Number.isFinite(frame.customData?.slideOrder)) {
+      explicit.push(frame);
+    } else {
+      unplaced.push(frame);
+    }
+  }
+
+  explicit.sort((a, b) => {
+    const diff = a.customData.slideOrder - b.customData.slideOrder;
+    if (diff !== 0) return diff;
+    return compareCanonicalYX(a, b);
   });
+
+  const sorted = [...explicit, ...sortFramesByReadingOrder(unplaced)];
 
   let visibleIdx = 0;
   const result = [];

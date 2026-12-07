@@ -123,15 +123,68 @@ function summarizeTableElement(el, isZh) {
   };
 }
 
-function sortByReadingOrder(a, b) {
-  const aHasSlide = a.kind === "frame" && Number.isFinite(a.slideOrder);
-  const bHasSlide = b.kind === "frame" && Number.isFinite(b.slideOrder);
-  if (aHasSlide && bHasSlide && a.slideOrder !== b.slideOrder) {
-    return a.slideOrder - b.slideOrder;
+function compareOutlineYX(a, b) {
+  const dy = (Number(a.y) || 0) - (Number(b.y) || 0);
+  if (dy !== 0) return dy;
+  const dx = (Number(a.x) || 0) - (Number(b.x) || 0);
+  if (dx !== 0) return dx;
+  return String(a.id || "").localeCompare(String(b.id || ""));
+}
+
+function compareOutlineXY(a, b) {
+  const dx = (Number(a.x) || 0) - (Number(b.x) || 0);
+  if (dx !== 0) return dx;
+  const dy = (Number(a.y) || 0) - (Number(b.y) || 0);
+  if (dy !== 0) return dy;
+  return String(a.id || "").localeCompare(String(b.id || ""));
+}
+
+function sortOutlineByReadingOrder(nodes, rowBandPx = 24) {
+  if (!Array.isArray(nodes) || nodes.length <= 1) return [...(nodes || [])];
+  const byY = [...nodes].sort(compareOutlineYX);
+  const rows = [];
+  let currentRow = [byY[0]];
+  let rowAnchorY = Number(byY[0].y) || 0;
+  for (let i = 1; i < byY.length; i += 1) {
+    const item = byY[i];
+    const itemY = Number(item.y) || 0;
+    if (itemY - rowAnchorY <= rowBandPx) {
+      currentRow.push(item);
+    } else {
+      rows.push(currentRow);
+      currentRow = [item];
+      rowAnchorY = itemY;
+    }
   }
-  const dy = (a.y || 0) - (b.y || 0);
-  if (Math.abs(dy) > 24) return dy;
-  return (a.x || 0) - (b.x || 0);
+  rows.push(currentRow);
+
+  const ordered = [];
+  for (const row of rows) {
+    row.sort(compareOutlineXY);
+    ordered.push(...row);
+  }
+
+  // Keep frames with explicit slideOrder ordered among their frame slots deterministically
+  const explicitFrameSlots = [];
+  const explicitFrames = [];
+  for (let i = 0; i < ordered.length; i += 1) {
+    if (ordered[i].kind === "frame" && Number.isFinite(ordered[i].slideOrder)) {
+      explicitFrameSlots.push(i);
+      explicitFrames.push(ordered[i]);
+    }
+  }
+  if (explicitFrames.length > 1) {
+    explicitFrames.sort((a, b) => {
+      const diff = a.slideOrder - b.slideOrder;
+      if (diff !== 0) return diff;
+      return compareOutlineYX(a, b);
+    });
+    for (let i = 0; i < explicitFrameSlots.length; i += 1) {
+      ordered[explicitFrameSlots[i]] = explicitFrames[i];
+    }
+  }
+
+  return ordered;
 }
 
 /**
@@ -238,14 +291,15 @@ export function extractBoardOutline(elements, { isZh = true } = {}) {
     }
   }
 
-  topNodes.sort(sortByReadingOrder);
+  const orderedTop = sortOutlineByReadingOrder(topNodes);
 
   const flat = [];
-  for (const node of topNodes) {
+  for (const node of orderedTop) {
     flat.push(node);
     if (node.kind === "frame") {
-      const kids = childrenByFrame.get(node.elementId) || [];
-      kids.sort(sortByReadingOrder);
+      const kids = sortOutlineByReadingOrder(
+        childrenByFrame.get(node.elementId) || []
+      );
       for (const child of kids) {
         flat.push({
           ...child,
@@ -262,8 +316,8 @@ export function extractBoardOutline(elements, { isZh = true } = {}) {
  * Builds the scroll target passed to Excalidraw's `api.scrollToContent`.
  * - For frames and tables: returns the whole element directly.
  * - For Markdown headings inside a text element: returns a single-line target
- *   anchored at the heading's own (x, y) position so clicking different headings
- *   in a long note scrolls directly to each section.
+ *   computed from the LIVE `targetElement` geometry (`x`, `y`, `fontSize`,
+ *   `lineHeight`, `angle`) so moving or resizing text never scrolls to stale coordinates.
  */
 export function resolveOutlineScrollTarget(item, targetElement) {
   if (!item || !targetElement) return null;
@@ -275,14 +329,28 @@ export function resolveOutlineScrollTarget(item, targetElement) {
     return targetElement;
   }
 
+  const liveFontSize = Number(targetElement.fontSize);
+  const liveLineHeightFactor = Number(targetElement.lineHeight);
   const lineH = Math.max(
     1,
-    Number(item.lineHeight) ||
-      (targetElement.fontSize || 20) * (targetElement.lineHeight || 1.25)
+    Number.isFinite(liveFontSize) && liveFontSize > 0
+      ? liveFontSize *
+          (Number.isFinite(liveLineHeightFactor) && liveLineHeightFactor > 0
+            ? liveLineHeightFactor
+            : 1.25)
+      : Number(item.lineHeight) || 25
   );
   const w = Math.max(1, targetElement.width || 320);
-  const baseX = Number.isFinite(item.x) ? item.x : targetElement.x || 0;
-  const baseY = Number.isFinite(item.y) ? item.y : targetElement.y || 0;
+  const baseX = Number.isFinite(targetElement.x)
+    ? targetElement.x
+    : Number.isFinite(item.x)
+      ? item.x
+      : 0;
+  const baseY = Number.isFinite(targetElement.y)
+    ? targetElement.y + item.lineIndex * lineH
+    : Number.isFinite(item.y)
+      ? item.y
+      : 0;
   const angle = targetElement.angle || 0;
 
   if (Math.abs(angle) > 0.001) {

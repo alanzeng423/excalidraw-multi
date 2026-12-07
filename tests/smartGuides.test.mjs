@@ -8,6 +8,7 @@ import {
   computeLinearAxisGuide,
   computeResizeGuides,
   getElementBox,
+  resolveDrawAnchorPoint,
 } from "../src/smartGuidesCore.js";
 
 test("computeDragGuides detects edge/center alignment and horizontal/vertical equal spacing", () => {
@@ -300,4 +301,109 @@ test("Feature #2: buildSnappedLinearElement normalizes points[0] and getElementB
     refs.map((r) => r.id),
     ["neg"]
   );
+});
+
+test("Issue #11 regression: equal-size snapping preserves the starting corner across all four draw directions", () => {
+  const refBoxes = collectReferenceBoxes([
+    { id: "ref", type: "rectangle", x: 500, y: 500, width: 100, height: 100 },
+  ]);
+
+  const origin = { x: 200, y: 200 };
+  const cases = [
+    {
+      name: "down-right",
+      end: { x: 297, y: 297 },
+      expected: { left: 200, top: 200, right: 300, bottom: 300 },
+    },
+    {
+      name: "up-left",
+      end: { x: 103, y: 103 },
+      expected: { left: 100, top: 100, right: 200, bottom: 200 },
+    },
+    {
+      name: "up-right",
+      end: { x: 297, y: 103 },
+      expected: { left: 200, top: 100, right: 300, bottom: 200 },
+    },
+    {
+      name: "down-left",
+      end: { x: 103, y: 297 },
+      expected: { left: 100, top: 200, right: 200, bottom: 300 },
+    },
+  ];
+
+  for (const c of cases) {
+    // Path 1: Normal Excalidraw sequence starting with a 0x0 frame at origin
+    const zeroBox = getElementBox({
+      id: "new_el",
+      type: "rectangle",
+      x: origin.x,
+      y: origin.y,
+      width: 0,
+      height: 0,
+    });
+    const anchorFromZero = resolveDrawAnchorPoint(zeroBox);
+    assert.deepEqual(anchorFromZero, origin, `${c.name}: 0x0 frame anchor`);
+
+    const dragBox = getElementBox({
+      id: "new_el",
+      type: "rectangle",
+      x: Math.min(origin.x, c.end.x),
+      y: Math.min(origin.y, c.end.y),
+      width: Math.abs(c.end.x - origin.x),
+      height: Math.abs(c.end.y - origin.y),
+    });
+    const anchorAfterMove = resolveDrawAnchorPoint(dragBox, {
+      prevAnchor: anchorFromZero,
+      initialBox: zeroBox,
+    });
+    const guides = computeResizeGuides(dragBox, refBoxes, 6, {
+      anchorPoint: anchorAfterMove,
+    });
+    assert.ok(guides.snapBox, `${c.name}: expected equal-size snap`);
+    assert.equal(guides.snapBox.left, c.expected.left, `${c.name}: left`);
+    assert.equal(guides.snapBox.top, c.expected.top, `${c.name}: top`);
+    assert.equal(guides.snapBox.right, c.expected.right, `${c.name}: right`);
+    assert.equal(guides.snapBox.bottom, c.expected.bottom, `${c.name}: bottom`);
+
+    // Path 2: Single-frame fast drag with captured pointerDownScene (no 0x0 frame)
+    const anchorFromPtr = resolveDrawAnchorPoint(dragBox, {
+      pointerDownScene: origin,
+    });
+    const guidesPtr = computeResizeGuides(dragBox, refBoxes, 6, {
+      anchorPoint: anchorFromPtr,
+    });
+    assert.equal(guidesPtr.snapBox.left, c.expected.left, `${c.name} ptr: left`);
+    assert.equal(guidesPtr.snapBox.top, c.expected.top, `${c.name} ptr: top`);
+  }
+
+  // Path 3: Multi-frame stationary-edge fallback without pointerDownScene or 0x0 frame
+  const step1 = getElementBox({
+    id: "new_el",
+    type: "rectangle",
+    x: 185,
+    y: 185,
+    width: 15,
+    height: 15,
+  });
+  const step2 = getElementBox({
+    id: "new_el",
+    type: "rectangle",
+    x: 103,
+    y: 103,
+    width: 97,
+    height: 97,
+  });
+  const anchorFallback = resolveDrawAnchorPoint(step2, {
+    prevAnchor: resolveDrawAnchorPoint(step1, { initialBox: step1 }),
+    initialBox: step1,
+  });
+  assert.deepEqual(anchorFallback, { x: 200, y: 200 });
+  const guidesFallback = computeResizeGuides(step2, refBoxes, 6, {
+    anchorPoint: anchorFallback,
+  });
+  assert.equal(guidesFallback.snapBox.left, 100);
+  assert.equal(guidesFallback.snapBox.top, 100);
+  assert.equal(guidesFallback.snapBox.right, 200);
+  assert.equal(guidesFallback.snapBox.bottom, 200);
 });

@@ -50,6 +50,7 @@ import {
   getElementBox,
   getGroupBox,
   getSmartGuidesEnabled,
+  resolveDrawAnchorPoint,
   setSmartGuidesEnabled,
 } from "./smartGuidesCore";
 import { scheduleAutoSync } from "./webdav";
@@ -270,6 +271,9 @@ function BoardCanvas({ id }) {
     mode: null,
     elementId: null,
     anchorBox: null,
+    drawAnchorPoint: null,
+    drawInitialBox: null,
+    lastPointerDownScene: null,
     pendingSnap: null,
     lastGuides: null,
     fadeTimer: null,
@@ -799,6 +803,8 @@ function BoardCanvas({ id }) {
           sess.mode = null;
           sess.elementId = null;
           sess.anchorBox = null;
+          sess.drawAnchorPoint = null;
+          sess.drawInitialBox = null;
           sess.pendingSnap = null;
           sess.pendingLinearSnap = null;
           sess.linearBaseWorldPts = null;
@@ -957,11 +963,28 @@ function BoardCanvas({ id }) {
               sess.mode = nextMode;
               sess.elementId = activeEl.id;
               sess.anchorBox = isDrawingNew ? null : curBox;
+              sess.drawAnchorPoint = null;
+              sess.drawInitialBox = isDrawingNew ? curBox : null;
+            }
+            let drawAnchorPoint = null;
+            if (isDrawingNew) {
+              const ptr = sess.lastPointerDownScene;
+              const freshPtr = ptr && Date.now() - ptr.t <= 4000 ? ptr : null;
+              drawAnchorPoint = resolveDrawAnchorPoint(curBox, {
+                prevAnchor: sess.drawAnchorPoint,
+                initialBox: sess.drawInitialBox,
+                pointerDownScene: freshPtr,
+              });
+              sess.drawAnchorPoint = drawAnchorPoint;
+              if (freshPtr && drawAnchorPoint) {
+                sess.lastPointerDownScene = null;
+              }
             }
             const exclude = new Set([activeEl.id]);
             const refBoxes = collectReferenceBoxes(elements, exclude, viewportBox);
             const guides = computeResizeGuides(curBox, refBoxes, threshold, {
               anchorBox: sess.anchorBox,
+              anchorPoint: isDrawingNew ? drawAnchorPoint : null,
             });
             sess.pendingSnap = guides.snapBox
               ? {
@@ -991,6 +1014,8 @@ function BoardCanvas({ id }) {
           sess.mode = "drag";
           sess.elementId = null;
           sess.anchorBox = null;
+          sess.drawAnchorPoint = null;
+          sess.drawInitialBox = null;
           sess.pendingSnap = null;
           sess.pendingLinearSnap = null;
           sess.linearBaseWorldPts = null;
@@ -1029,6 +1054,8 @@ function BoardCanvas({ id }) {
           sess.mode = null;
           sess.elementId = null;
           sess.anchorBox = null;
+          sess.drawAnchorPoint = null;
+          sess.drawInitialBox = null;
           sess.pendingSnap = null;
           sess.pendingLinearSnap = null;
           sess.linearBaseWorldPts = null;
@@ -1898,6 +1925,24 @@ function BoardCanvas({ id }) {
     [api]
   );
 
+  const handleStagePointerDownCapture = useCallback(
+    (e) => {
+      if (!api) return;
+      const st = api.getAppState?.();
+      if (!st) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const zoom = st.zoom?.value || 1;
+      const scrollX = st.scrollX || 0;
+      const scrollY = st.scrollY || 0;
+      guideSessionRef.current.lastPointerDownScene = {
+        x: (e.clientX - rect.left) / zoom - scrollX,
+        y: (e.clientY - rect.top) / zoom - scrollY,
+        t: Date.now(),
+      };
+    },
+    [api]
+  );
+
   const handleStageDragOverCapture = useCallback((e) => {
     if (readOnlyRef.current) return;
     const items = Array.from(e.dataTransfer?.items || []);
@@ -2344,6 +2389,7 @@ function BoardCanvas({ id }) {
 
       <div
         className="board-canvas-stage"
+        onPointerDownCapture={handleStagePointerDownCapture}
         onDragOverCapture={handleStageDragOverCapture}
         onDropCapture={handleStageDropCapture}
       >

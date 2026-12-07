@@ -87,6 +87,45 @@ test("extractOrderedFrames respects natural reading order, explicit slideOrder, 
   );
 });
 
+test("Issue #12 regression: default slide order is invariant across all stacking permutations and preserves explicit slideOrder", () => {
+  const A = { id: "A", type: "frame", name: "A", x: 200, y: 0, width: 80, height: 40 };
+  const B = { id: "B", type: "frame", name: "B", x: 100, y: 60, width: 80, height: 40 };
+  const C = { id: "C", type: "frame", name: "C", x: 0, y: 120, width: 80, height: 40 };
+
+  const perms = [
+    [A, B, C],
+    [A, C, B],
+    [B, A, C],
+    [B, C, A],
+    [C, A, B],
+    [C, B, A],
+  ];
+
+  const orders = perms.map((seq) => extractOrderedFrames(seq).map((f) => f.id));
+  for (const order of orders) {
+    assert.deepEqual(order, orders[0]);
+  }
+  assert.deepEqual(orders[0], ["B", "A", "C"]);
+
+  // Explicit slideOrder overrides natural order identically across all permutations
+  const explicit = [
+    { ...A, customData: { slideOrder: 2 } },
+    { ...B, customData: { slideOrder: 0 } },
+    { ...C, customData: { slideOrder: 1 } },
+  ];
+  const explicitPerms = [
+    [explicit[0], explicit[1], explicit[2]],
+    [explicit[2], explicit[0], explicit[1]],
+    [explicit[1], explicit[2], explicit[0]],
+  ];
+  for (const seq of explicitPerms) {
+    assert.deepEqual(
+      extractOrderedFrames(seq).map((f) => f.id),
+      ["B", "C", "A"]
+    );
+  }
+});
+
 test("collectElementsForFrame pulls frame children, overlapping unframed items, and bound text", () => {
   const f1 = { id: "f1", type: "frame", x: 0, y: 0, width: 500, height: 400 };
   const f2 = { id: "f2", type: "frame", x: 600, y: 0, width: 500, height: 400 };

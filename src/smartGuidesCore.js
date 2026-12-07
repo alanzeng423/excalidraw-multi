@@ -518,6 +518,65 @@ export function computeDragGuides(activeBox, refBoxes, threshold = 6) {
 }
 
 /**
+ * Determine or refine the fixed starting corner `{ x, y }` while drawing a new block.
+ * Preserves the exact pointer-down corner across all four draw directions (down-right,
+ * up-left, up-right, down-left), even if the first observed frame already has non-zero size.
+ */
+export function resolveDrawAnchorPoint(
+  curBox,
+  { prevAnchor = null, initialBox = null, pointerDownScene = null } = {}
+) {
+  if (!curBox) return prevAnchor;
+
+  let ax = Number.isFinite(prevAnchor?.x) ? prevAnchor.x : null;
+  let ay = Number.isFinite(prevAnchor?.y) ? prevAnchor.y : null;
+
+  if (ax === null && curBox.width <= 1) {
+    ax = curBox.left;
+  }
+  if (ay === null && curBox.height <= 1) {
+    ay = curBox.top;
+  }
+
+  if (
+    pointerDownScene &&
+    Number.isFinite(pointerDownScene.x) &&
+    Number.isFinite(pointerDownScene.y)
+  ) {
+    if (ax === null) {
+      const dl = Math.abs(curBox.left - pointerDownScene.x);
+      const dr = Math.abs(curBox.right - pointerDownScene.x);
+      ax = dl <= dr ? curBox.left : curBox.right;
+    }
+    if (ay === null) {
+      const dt = Math.abs(curBox.top - pointerDownScene.y);
+      const db = Math.abs(curBox.bottom - pointerDownScene.y);
+      ay = dt <= db ? curBox.top : curBox.bottom;
+    }
+  }
+
+  if (initialBox) {
+    if (ax === null) {
+      const dl = Math.abs(curBox.left - initialBox.left);
+      const dr = Math.abs(curBox.right - initialBox.right);
+      if (Math.abs(dl - dr) > 0.5) {
+        ax = dl <= dr ? curBox.left : curBox.right;
+      }
+    }
+    if (ay === null) {
+      const dt = Math.abs(curBox.top - initialBox.top);
+      const db = Math.abs(curBox.bottom - initialBox.bottom);
+      if (Math.abs(dt - db) > 0.5) {
+        ay = dt <= db ? curBox.top : curBox.bottom;
+      }
+    }
+  }
+
+  if (ax === null && ay === null) return null;
+  return { x: ax, y: ay };
+}
+
+/**
  * Compute PowerPoint-style equal-width / equal-height rulers + exact snap
  * dimensions while resizing an existing element or drawing a new block.
  */
@@ -525,7 +584,7 @@ export function computeResizeGuides(
   activeBox,
   refBoxes,
   threshold = 6,
-  { anchorBox = null } = {}
+  { anchorBox = null, anchorPoint = null } = {}
 ) {
   if (!activeBox || !Array.isArray(refBoxes) || refBoxes.length === 0) {
     return {
@@ -537,10 +596,18 @@ export function computeResizeGuides(
   }
 
   const tol = Math.max(1.5, Number(threshold) || 6);
+  const hasAnchorPoint = Boolean(
+    anchorPoint &&
+      (Number.isFinite(anchorPoint.x) || Number.isFinite(anchorPoint.y))
+  );
   const changingW =
-    !anchorBox || Math.abs(activeBox.width - anchorBox.width) > 0.5;
+    hasAnchorPoint ||
+    !anchorBox ||
+    Math.abs(activeBox.width - anchorBox.width) > 0.5;
   const changingH =
-    !anchorBox || Math.abs(activeBox.height - anchorBox.height) > 0.5;
+    hasAnchorPoint ||
+    !anchorBox ||
+    Math.abs(activeBox.height - anchorBox.height) > 0.5;
 
   let matchedWidth = null;
   let matchedWidthRefs = [];
@@ -594,10 +661,12 @@ export function computeResizeGuides(
   let nextHeight = activeBox.height;
 
   if (matchedWidth !== null) {
-    const leftFixed =
-      !anchorBox ||
-      Math.abs(activeBox.left - anchorBox.left) <=
-        Math.abs(activeBox.right - anchorBox.right);
+    const leftFixed = Number.isFinite(anchorPoint?.x)
+      ? Math.abs(activeBox.left - anchorPoint.x) <=
+        Math.abs(activeBox.right - anchorPoint.x)
+      : !anchorBox ||
+        Math.abs(activeBox.left - anchorBox.left) <=
+          Math.abs(activeBox.right - anchorBox.right);
     nextWidth = matchedWidth;
     if (!leftFixed) {
       nextLeft = activeBox.right - matchedWidth;
@@ -605,10 +674,12 @@ export function computeResizeGuides(
   }
 
   if (matchedHeight !== null) {
-    const topFixed =
-      !anchorBox ||
-      Math.abs(activeBox.top - anchorBox.top) <=
-        Math.abs(activeBox.bottom - anchorBox.bottom);
+    const topFixed = Number.isFinite(anchorPoint?.y)
+      ? Math.abs(activeBox.top - anchorPoint.y) <=
+        Math.abs(activeBox.bottom - anchorPoint.y)
+      : !anchorBox ||
+        Math.abs(activeBox.top - anchorBox.top) <=
+          Math.abs(activeBox.bottom - anchorBox.bottom);
     nextHeight = matchedHeight;
     if (!topFixed) {
       nextTop = activeBox.bottom - matchedHeight;

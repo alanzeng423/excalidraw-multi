@@ -204,6 +204,52 @@ test("Issue #4 regression: clicking different headings in one long text box scro
   assert.equal(resolveOutlineScrollTarget(frameItem, frameEl), frameEl);
 });
 
+test("Issue #9 regression: Outline heading jump uses live moved and resized text geometry even with stale cached items", () => {
+  const initialNote = {
+    id: "note_live",
+    type: "text",
+    x: 10,
+    y: 20,
+    width: 300,
+    height: 120,
+    fontSize: 20,
+    lineHeight: 1.25,
+    angle: 0,
+    originalText: "# Heading One\nBody line\n## Heading Two",
+  };
+
+  // Extract once (simulating Board's cached outlineItems when signature ignores geometry)
+  const cachedOutline = extractBoardOutline([initialNote], { isZh: false });
+  const staleH2 = cachedOutline.find((o) => o.text === "Heading Two");
+  assert.equal(staleH2.x, 10);
+  assert.equal(staleH2.y, 20 + 2 * 25); // 70
+
+  // Move text box by (+1500, +2000) and double fontSize to 40 (lineH = 50) without refreshing outlineItems
+  const movedAndResizedNote = {
+    ...initialNote,
+    x: 1510,
+    y: 2020,
+    width: 600,
+    height: 240,
+    fontSize: 40,
+    lineHeight: 1.25,
+  };
+
+  const scrollCalls = [];
+  const mockApi = {
+    getSceneElements: () => [movedAndResizedNote],
+    updateScene: () => {},
+    scrollToContent: (target) => scrollCalls.push(target),
+  };
+
+  jumpToOutlineItem(mockApi, staleH2);
+  assert.equal(scrollCalls.length, 1);
+  assert.equal(scrollCalls[0].x, 1510);
+  assert.equal(scrollCalls[0].y, 2020 + 2 * 50); // 2120 (live y + lineIndex * live lineH)
+  assert.equal(scrollCalls[0].height, 50);
+  assert.equal(scrollCalls[0].width, 600);
+});
+
 test("Feature #1: OneNote starting note border visibility preference & screen geometry", () => {
   const prevStorage = globalThis.localStorage;
   const map = new Map();

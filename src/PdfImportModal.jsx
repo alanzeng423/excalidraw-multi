@@ -35,10 +35,22 @@ export default function PdfImportModal({
   const [locked, setLocked] = useState(true);
   const [addPageHeadings, setAddPageHeadings] = useState(true);
   const [importing, setImporting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [progress, setProgress] = useState(null); // { current, total, pageNumber }
 
   const pdfDocRef = useRef(null);
   const abortRef = useRef(null);
+  const importRunIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      importRunIdRef.current += 1;
+      abortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -115,9 +127,10 @@ export default function PdfImportModal({
 
   const handleCancel = () => {
     if (importing) {
-      abortRef.current?.abort();
-      setImporting(false);
-      setProgress(null);
+      if (!cancelling) {
+        setCancelling(true);
+        abortRef.current?.abort();
+      }
       return;
     }
     onClose();
@@ -127,9 +140,12 @@ export default function PdfImportModal({
     e.preventDefault();
     if (!pdfDocRef.current || !parsedRange.valid || importing) return;
 
+    const runId = importRunIdRef.current + 1;
+    importRunIdRef.current = runId;
     const controller = new AbortController();
     abortRef.current = controller;
     setImporting(true);
+    setCancelling(false);
     setLoadError("");
     setProgress({
       current: 0,
@@ -139,6 +155,13 @@ export default function PdfImportModal({
 
     try {
       const mod = await import("./pdfImport");
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        importRunIdRef.current !== runId
+      ) {
+        return;
+      }
       const result = await mod.renderPdfPagesToExcalidraw(pdfDocRef.current, {
         fileName: file.name || "document.pdf",
         pageNumbers: parsedRange.pages,
@@ -152,13 +175,35 @@ export default function PdfImportModal({
         isDark,
         cjkFont,
         fontFamily,
-        onProgress: setProgress,
+        onProgress: (nextProg) => {
+          if (
+            !controller.signal.aborted &&
+            mountedRef.current &&
+            importRunIdRef.current === runId
+          ) {
+            setProgress(nextProg);
+          }
+        },
         signal: controller.signal,
       });
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        importRunIdRef.current !== runId
+      ) {
+        return;
+      }
       await onImported(result, file);
-      onClose();
+      if (mountedRef.current && importRunIdRef.current === runId) {
+        onClose();
+      }
     } catch (err) {
-      if (err?.name !== "AbortError") {
+      if (
+        err?.name !== "AbortError" &&
+        !controller.signal.aborted &&
+        mountedRef.current &&
+        importRunIdRef.current === runId
+      ) {
         setLoadError(
           isZh
             ? `导入失败：${err?.message || err}`
@@ -166,9 +211,14 @@ export default function PdfImportModal({
         );
       }
     } finally {
-      abortRef.current = null;
-      setImporting(false);
-      setProgress(null);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      if (mountedRef.current && importRunIdRef.current === runId) {
+        setImporting(false);
+        setCancelling(false);
+        setProgress(null);
+      }
     }
   };
 
@@ -363,15 +413,20 @@ export default function PdfImportModal({
             <button
               type="button"
               className="tool-btn outline"
+              disabled={cancelling}
               onClick={handleCancel}
             >
-              {importing
+              {cancelling
                 ? isZh
-                  ? "取消渲染"
-                  : "Cancel"
-                : isZh
-                  ? "取消"
-                  : "Cancel"}
+                  ? "正在取消…"
+                  : "Cancelling…"
+                : importing
+                  ? isZh
+                    ? "取消渲染"
+                    : "Cancel"
+                  : isZh
+                    ? "取消"
+                    : "Cancel"}
             </button>
             <button
               type="submit"
@@ -379,12 +434,20 @@ export default function PdfImportModal({
               disabled={loadingInfo || !parsedRange.valid || importing}
             >
               {importing
-                ? isZh
-                  ? "导入中…"
-                  : "Importing…"
-                : isZh
-                  ? `导入 ${parsedRange.pages.length || ""} 页`
-                  : `Import ${parsedRange.pages.length || ""} page(s)`}
+                ? cancelling
+                  ? isZh
+                    ? "取消中…"
+                    : "Cancelling…"
+                  : isZh
+                    ? "导入中…"
+                    : "Importing…"
+                : parsedRange.pages.length > 0
+                  ? isZh
+                    ? `导入 ${parsedRange.pages.length} 页`
+                    : `Import ${parsedRange.pages.length} page(s)`
+                  : isZh
+                    ? "导入"
+                    : "Import"}
             </button>
           </div>
         </div>
