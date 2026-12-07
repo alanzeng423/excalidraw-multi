@@ -187,6 +187,7 @@ function BoardCanvas({ id }) {
   const [smartGuides, setSmartGuides] = useState(() => getSmartGuidesEnabled());
   const [langCode, setLangCode] = useState(getSavedLang);
   const [shareOpen, setShareOpen] = useState(false);
+  const [shareMenuOpen, setShareMenuOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [cloudSyncOpen, setCloudSyncOpen] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
@@ -280,6 +281,25 @@ function BoardCanvas({ id }) {
   const knownTextIdsRef = useRef(new Set());
   const fileInputRef = useRef(null);
   const pdfInputRef = useRef(null);
+  const shareMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!shareMenuOpen) return;
+    const onPointerDown = (e) => {
+      if (shareMenuRef.current && !shareMenuRef.current.contains(e.target)) {
+        setShareMenuOpen(false);
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") setShareMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [shareMenuOpen]);
 
   const libraryAdapter = useMemo(
     () => ({
@@ -2118,22 +2138,23 @@ function BoardCanvas({ id }) {
                 <span className="topbar-divider" aria-hidden="true" />
                 <button
                   type="button"
-                  className={`topbar-btn ${nativeMd ? "is-active" : ""}`}
-                  title={
+                  className={`topbar-btn icon-only topbar-tip ${nativeMd ? "is-active" : ""}`}
+                  data-tip={
                     isZh
-                      ? `原生文字 Markdown 排版：${nativeMd ? "已开启" : "已关闭"}（支持标题、高亮、表格与代码块）`
-                      : `Native text Markdown: ${nativeMd ? "ON" : "OFF"}`
+                      ? `原生 Markdown：${nativeMd ? "已开启" : "已关闭"}`
+                      : `Native Markdown: ${nativeMd ? "ON" : "OFF"}`
                   }
+                  aria-label={isZh ? "原生文字 Markdown 排版" : "Native text Markdown"}
                   aria-pressed={nativeMd}
                   onClick={handleToggleNativeMd}
                 >
                   <svg
-                    width="14"
-                    height="14"
+                    width="15"
+                    height="15"
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
-                    strokeWidth="2"
+                    strokeWidth="1.95"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                     aria-hidden="true"
@@ -2142,34 +2163,29 @@ function BoardCanvas({ id }) {
                     <path d="M18 7v10" />
                     <path d="m15 14 3 3 3-3" />
                   </svg>
-                  <span>MD</span>
                 </button>
                 <button
                   type="button"
-                  className="topbar-btn"
-                  title={
-                    isZh
-                      ? "插入交互表格（斜线表头 · 支持合并单元格、拖列宽与单元格底色，Alt+T）"
-                      : "Insert interactive table (hatched header · merge cells, resize cols, Alt+T)"
-                  }
+                  className="topbar-btn icon-only topbar-tip"
+                  data-tip={isZh ? "插入交互表格 (Alt+T)" : "Insert table (Alt+T)"}
+                  aria-label={isZh ? "插入交互表格" : "Insert interactive table"}
                   onClick={handleInsertTableCard}
                 >
                   <svg
-                    width="14"
-                    height="14"
+                    width="15"
+                    height="15"
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
-                    strokeWidth="1.9"
+                    strokeWidth="1.85"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                     aria-hidden="true"
                   >
-                    <rect x="3" y="4" width="18" height="16" rx="1" />
+                    <rect x="3" y="4" width="18" height="16" rx="1.5" />
                     <path d="M3 10h18M9 10v10M15 10v10" />
-                    <path d="M6.5 10L10.5 4M11.5 10L15.5 4M16.5 10L20.5 4" strokeWidth="1.4" opacity="0.72" />
+                    <path d="M6.5 10L10.5 4M11.5 10L15.5 4M16.5 10L20.5 4" strokeWidth="1.35" opacity="0.72" />
                   </svg>
-                  <span>{isZh ? "表格" : "Table"}</span>
                 </button>
               </>
             )}
@@ -2179,10 +2195,10 @@ function BoardCanvas({ id }) {
             {cloudSyncState.enabled && (
               <button
                 type="button"
-                className={`topbar-btn icon-only cloud-topbar-btn is-${cloudSyncState.status}`}
-                title={
+                className={`topbar-btn icon-only topbar-tip cloud-topbar-btn is-${cloudSyncState.status}`}
+                data-tip={
                   isZh
-                    ? `端到端云同步：${
+                    ? `E2EE 同步 · ${
                         cloudSyncState.status === "live"
                           ? "实时已连接"
                           : cloudSyncState.status === "syncing"
@@ -2190,67 +2206,77 @@ function BoardCanvas({ id }) {
                             : cloudSyncState.status === "offline"
                               ? "离线"
                               : cloudSyncState.status === "error"
-                                ? `异常：${cloudSyncState.error}`
+                                ? "同步异常"
                                 : "连接中…"
                       }`
-                    : `Cloud Sync: ${cloudSyncState.status}`
+                    : `E2EE Sync · ${cloudSyncState.status}`
                 }
-                aria-label={isZh ? "个人云同步状态" : "Cloud sync status"}
+                aria-label={isZh ? "E2EE 同步状态与设置" : "E2EE Sync status & settings"}
                 onClick={() => setCloudSyncOpen(true)}
               >
-                <span
-                  className={`agent-btn-dot ${
-                    cloudSyncState.status === "live"
-                      ? "is-ok"
-                      : cloudSyncState.status === "syncing" || cloudSyncState.status === "connecting"
-                        ? "is-busy"
-                        : "is-warn"
-                  }`}
+                <svg
+                  width="15.5"
+                  height="15.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.95"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
                   aria-hidden="true"
-                />
+                >
+                  <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+                </svg>
               </button>
             )}
 
             {visibleSlideCount > 0 && (
               <button
                 type="button"
-                className="topbar-btn present-topbar-btn"
-                title={
+                className="topbar-btn icon-only topbar-tip present-topbar-btn"
+                data-tip={
                   isZh
-                    ? `进入 Frame 幻灯片演示模式 (${visibleSlideCount} 页 · Alt+P)`
-                    : `Present Frames (${visibleSlideCount} slides · Alt+P)`
+                    ? `演示画框幻灯片 (${visibleSlideCount} 页 · Alt+P)`
+                    : `Present slides (${visibleSlideCount} · Alt+P)`
                 }
+                aria-label={isZh ? "演示画框幻灯片" : "Present slides"}
                 onClick={() => handleStartPresentation(null)}
               >
                 <svg
-                  width="12"
-                  height="12"
+                  width="15.5"
+                  height="15.5"
                   viewBox="0 0 24 24"
-                  fill="currentColor"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.85"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
                   aria-hidden="true"
                 >
-                  <path d="M6 4l15 8-15 8V4z" />
+                  <path d="M2.5 4h19" />
+                  <path d="M4.5 4v10.5c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V4" />
+                  <path d="M12 16.5V20" />
+                  <path d="M8.5 20.5 12 18.5l3.5 2" />
+                  <path d="M10.4 7.7 15 10.25l-4.6 2.55V7.7Z" />
                 </svg>
-                <span>{isZh ? "演示" : "Present"}</span>
-                <span className="topbar-pill-count">{visibleSlideCount}</span>
               </button>
             )}
 
             {!sidebarOpen && (
               <button
                 type="button"
-                className="topbar-btn icon-only"
-                title={isZh ? "跨画板全文搜索 (⌘K / Ctrl+K)" : "Global full-text search (⌘K / Ctrl+K)"}
+                className="topbar-btn icon-only topbar-tip"
+                data-tip={isZh ? "跨画板全文搜索 (⌘K)" : "Global search (⌘K)"}
                 aria-label={isZh ? "跨画板全文搜索" : "Global full-text search"}
                 onClick={() => setGlobalSearchOpen(true)}
               >
                 <svg
-                  width="14"
-                  height="14"
+                  width="14.5"
+                  height="14.5"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="1.95"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   aria-hidden="true"
@@ -2263,18 +2289,18 @@ function BoardCanvas({ id }) {
 
             <button
               type="button"
-              className="topbar-btn icon-only"
-              title={isZh ? "版本历史快照" : "Version history"}
+              className="topbar-btn icon-only topbar-tip"
+              data-tip={isZh ? "版本历史快照" : "Version history"}
               aria-label={isZh ? "版本历史快照" : "Version history"}
               onClick={() => setHistoryOpen(true)}
             >
               <svg
-                width="14"
-                height="14"
+                width="14.5"
+                height="14.5"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2"
+                strokeWidth="1.95"
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 aria-hidden="true"
@@ -2288,56 +2314,154 @@ function BoardCanvas({ id }) {
             {!readOnly && (
               <button
                 type="button"
-                className={`topbar-btn agent-open-btn ${
+                className={`topbar-btn icon-only topbar-tip agent-open-btn ${
                   agentConfig.enabled && agentStatus === "connected" ? "is-connected" : ""
                 } ${agentBusy ? "is-busy" : ""}`}
-                title={
+                data-tip={
                   isZh
-                    ? "外部 Agent 控制 (MCP)：连接 Antigravity / Claude Code / Cursor"
-                    : "External Agent Control (MCP)"
+                    ? `外部 Agent (MCP) · ${
+                        !agentConfig.enabled
+                          ? "未开启"
+                          : agentBusy
+                            ? "执行中…"
+                            : agentStatus === "connected"
+                              ? "已连接"
+                              : "等待连接"
+                      }`
+                    : `Agent (MCP) · ${
+                        !agentConfig.enabled
+                          ? "Off"
+                          : agentBusy
+                            ? "Busy"
+                            : agentStatus === "connected"
+                              ? "Connected"
+                              : "Waiting"
+                      }`
                 }
+                aria-label={isZh ? "外部 Agent 控制 (MCP)" : "External Agent Control (MCP)"}
                 onClick={() => setAgentOpen(true)}
               >
-                <span
-                  className={`agent-btn-dot ${
-                    !agentConfig.enabled
-                      ? "is-off"
-                      : agentBusy
-                        ? "is-busy"
-                        : agentStatus === "connected"
-                          ? "is-ok"
-                          : "is-warn"
-                  }`}
-                  aria-hidden="true"
-                />
-                <span>Agent</span>
+                <span className="topbar-icon-badge-wrap" aria-hidden="true">
+                  <svg
+                    width="15.5"
+                    height="15.5"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.85"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M12 3v3" />
+                    <circle cx="12" cy="2.6" r="0.8" fill="currentColor" stroke="none" />
+                    <rect x="4" y="6.5" width="16" height="12" rx="3.5" />
+                    <path d="M2 11.5v2M22 11.5v2" />
+                    <circle cx="9.2" cy="12.2" r="1" fill="currentColor" stroke="none" />
+                    <circle cx="14.8" cy="12.2" r="1" fill="currentColor" stroke="none" />
+                    <path d="M9.5 15.6c.8.55 4.2.55 5 0" />
+                  </svg>
+                  {agentConfig.enabled && (
+                    <span
+                      className={`topbar-corner-dot ${
+                        agentBusy
+                          ? "is-busy"
+                          : agentStatus === "connected"
+                            ? "is-ok"
+                            : "is-warn"
+                      }`}
+                    />
+                  )}
+                </span>
               </button>
             )}
 
-            <button
-              type="button"
-              className="topbar-btn"
-              title={isZh ? "生成端到端加密只读分享链接" : "Create encrypted read-only share link"}
-              onClick={() => setShareOpen(true)}
-            >
-              <svg
-                width="13.5"
-                height="13.5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
+            <div className="topbar-menu-wrap" ref={shareMenuRef}>
+              <button
+                type="button"
+                className={`topbar-btn icon-only ${shareMenuOpen ? "is-active" : "topbar-tip"}`}
+                data-tip={isZh ? "分享与导出 PDF" : "Share & Export PDF"}
+                aria-label={isZh ? "分享与导出" : "Share & Export"}
+                aria-expanded={shareMenuOpen}
+                onClick={() => setShareMenuOpen((v) => !v)}
               >
-                <circle cx="18" cy="5" r="3" />
-                <circle cx="6" cy="12" r="3" />
-                <circle cx="18" cy="19" r="3" />
-                <path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98" />
-              </svg>
-              <span>{isZh ? "分享" : "Share"}</span>
-            </button>
+                <svg
+                  width="14.5"
+                  height="14.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.95"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="18" cy="5" r="3" />
+                  <circle cx="6" cy="12" r="3" />
+                  <circle cx="18" cy="19" r="3" />
+                  <path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98" />
+                </svg>
+              </button>
+
+              {shareMenuOpen && (
+                <div className="topbar-share-menu" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="topbar-share-item"
+                    onClick={() => {
+                      setShareMenuOpen(false);
+                      setShareOpen(true);
+                    }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                    </svg>
+                    <span>{isZh ? "加密只读分享链接" : "Encrypted share link"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="topbar-share-item"
+                    onClick={() => {
+                      setShareMenuOpen(false);
+                      setPdfExportOpen(true);
+                    }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                      <path d="M14 2v6h6" />
+                      <path d="M12 18v-6M9 15l3 3 3-3" />
+                    </svg>
+                    <span>
+                      {isZh
+                        ? visibleSlideCount > 0
+                          ? `导出为 PDF（${visibleSlideCount} 页画框 / 整板）`
+                          : "导出为 PDF"
+                        : visibleSlideCount > 0
+                          ? `Export PDF (${visibleSlideCount} slides / full)`
+                          : "Export as PDF"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="topbar-share-item"
+                    onClick={() => {
+                      setShareMenuOpen(false);
+                      handleExport();
+                    }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <path d="m7 10 5 5 5-5" />
+                      <path d="M12 15V3" />
+                    </svg>
+                    <span>{isZh ? "导出 .excalidraw 文件" : "Export .excalidraw file"}</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
       >

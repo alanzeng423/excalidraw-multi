@@ -1630,15 +1630,23 @@ export default function Home() {
                   ? isZh
                     ? "同步中"
                     : "Syncing"
-                  : isZh
-                    ? "云同步"
-                    : "Synced"
+                  : cloudSyncState.status === "error"
+                    ? isZh
+                      ? "同步异常"
+                      : "Sync error"
+                    : cloudSyncState.status === "offline"
+                      ? isZh
+                        ? "离线"
+                        : "Offline"
+                      : isZh
+                        ? "已同步"
+                        : "Synced"
                 : davOn
                   ? isDavSyncing
                     ? "DAV…"
                     : "WebDAV"
                   : isZh
-                    ? "云同步"
+                    ? "同步"
                     : "Sync";
 
               return (
@@ -1678,62 +1686,70 @@ export default function Home() {
                         <div className="home-sync-pop-head">
                           <span className="home-sync-pop-status">
                             <span className={`agent-btn-dot ${dotClass}`} />
-                            <strong>
-                              {cloudSyncState.status === "live"
-                                ? isZh
-                                  ? "云同步已连接"
-                                  : "Cloud Sync live"
-                                : cloudSyncState.status === "syncing"
-                                  ? isZh
-                                    ? "正在增量同步…"
-                                    : "Syncing…"
-                                  : cloudSyncState.status === "offline"
-                                    ? isZh
-                                      ? "离线（联网自动续传）"
-                                      : "Offline"
-                                    : cloudSyncState.status === "error"
-                                      ? isZh
-                                        ? "云同步异常"
-                                        : "Sync error"
-                                      : isZh
-                                        ? "连接中…"
-                                        : "Connecting…"}
-                            </strong>
+                            <strong>{isZh ? "E2EE 同步" : "E2EE Sync"}</strong>
                           </span>
-                          <button
-                            type="button"
-                            className="home-sync-pop-link"
-                            disabled={cloudSyncState.status === "syncing"}
-                            onClick={() =>
-                              syncCloudNow()
-                                .then(() => refresh())
-                                .catch(() => {})
-                            }
-                          >
-                            {isZh ? "立即同步" : "Sync"}
-                          </button>
+                          <div className="home-sync-pop-btns">
+                            <button
+                              type="button"
+                              className="home-sync-pop-link"
+                              disabled={cloudSyncState.status === "syncing"}
+                              onClick={() =>
+                                syncCloudNow()
+                                  .then(() => refresh())
+                                  .catch(() => {})
+                              }
+                            >
+                              {isZh ? "同步" : "Sync"}
+                            </button>
+                            <button
+                              type="button"
+                              className="home-sync-pop-link"
+                              onClick={() => setCloudModalOpen(true)}
+                            >
+                              {isZh ? "设置" : "Config"}
+                            </button>
+                          </div>
                         </div>
                         <div className="home-sync-pop-meta">
+                          {cloudSyncState.status === "live"
+                            ? isZh
+                              ? "实时已连接"
+                              : "Live"
+                            : cloudSyncState.status === "syncing"
+                              ? isZh
+                                ? "同步中…"
+                                : "Syncing…"
+                              : cloudSyncState.status === "offline"
+                                ? isZh
+                                  ? "离线"
+                                  : "Offline"
+                                : cloudSyncState.status === "error"
+                                  ? isZh
+                                    ? "异常"
+                                    : "Error"
+                                  : isZh
+                                    ? "连接中…"
+                                    : "Connecting…"}
                           {cloudSyncState.lastSyncAt
-                            ? `${formatShortDate(cloudSyncState.lastSyncAt)} · #${cloudSyncState.lastSeq || 0}`
-                            : `seq #${cloudSyncState.lastSeq || 0}`}
+                            ? ` · ${formatShortDate(cloudSyncState.lastSyncAt)} · #${cloudSyncState.lastSeq || 0}`
+                            : ` · #${cloudSyncState.lastSeq || 0}`}
                         </div>
                       </div>
                     ) : (
                       <div className="home-sync-pop-section">
                         <div className="home-sync-pop-head">
-                          <strong>{isZh ? "个人云同步 (E2EE)" : "Cloud Sync (E2EE)"}</strong>
+                          <strong>{isZh ? "E2EE 同步" : "E2EE Sync"}</strong>
                           <button
                             type="button"
                             className="home-sync-pop-link"
                             onClick={() => setCloudModalOpen(true)}
                           >
-                            {isZh ? "开启" : "Enable"}
+                            {isZh ? "设置" : "Setup"}
                           </button>
                         </div>
                         <div className="home-sync-pop-meta">
                           {isZh
-                            ? "点击配置零账号端到端加密实时同步"
+                            ? "零账号端到端加密实时同步"
                             : "Zero-account E2EE real-time sync"}
                         </div>
                       </div>

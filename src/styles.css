@@ -2458,24 +2458,17 @@ body.is-marquee-selecting * {
   flex-shrink: 0;
 }
 
-/* Keep top-right bar compact when docked sidebar is open so Library button never clips */
+/* Keep top-right bar balanced when docked sidebar is open while giving title generous room */
 .board.has-sidebar-open .topbar-title-input {
-  width: clamp(56px, 5.8vw, 96px);
-}
-
-.board.has-sidebar-open .topbar-btn {
-  padding: 0 5.5px;
-}
-
-@media (max-width: 1320px) {
-  .board.has-sidebar-open .board-topbar-island .topbar-btn:not(.present-topbar-btn) span:not(.agent-btn-dot):not(.topbar-pill-count) {
-    display: none;
-  }
+  width: clamp(110px, 12vw, 200px);
 }
 
 @media (max-width: 1120px) {
   .board .excalidraw .default-sidebar-trigger .sidebar-trigger__label {
     display: none;
+  }
+  .board.has-sidebar-open .topbar-title-input {
+    width: clamp(84px, 10vw, 140px);
   }
 }
 
@@ -2701,9 +2694,9 @@ body.is-marquee-selecting * {
 }
 
 .topbar-title-input {
-  width: clamp(68px, 7.5vw, 120px);
+  width: clamp(136px, 15vw, 240px);
   height: 28px;
-  padding: 0 6px;
+  padding: 0 7px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
@@ -6218,18 +6211,198 @@ body.is-marquee-selecting * {
   cursor: default;
 }
 
+/* Sketch-style monochrome outline presentation button (black stroke, white/island bg) */
 .topbar-btn.present-topbar-btn {
+  background: transparent;
+  color: var(--text-primary, #1b1b1f);
+}
+
+.board.is-dark .topbar-btn.present-topbar-btn {
+  background: transparent;
+  color: #e4e4ea;
+}
+
+.topbar-btn.present-topbar-btn:hover {
+  background: var(--surface-subtle, rgba(127, 127, 150, 0.1));
+}
+
+/* Colored cloud status icon in Board topbar */
+.topbar-btn.cloud-topbar-btn.is-live {
+  color: #16a34a;
+}
+
+.board.is-dark .topbar-btn.cloud-topbar-btn.is-live {
+  color: #4ade80;
+}
+
+.topbar-btn.cloud-topbar-btn.is-syncing,
+.topbar-btn.cloud-topbar-btn.is-connecting {
+  color: #6965db;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.board.is-dark .topbar-btn.cloud-topbar-btn.is-syncing,
+.board.is-dark .topbar-btn.cloud-topbar-btn.is-connecting {
+  color: #a8a5ff;
+}
+
+.topbar-btn.cloud-topbar-btn.is-offline,
+.topbar-btn.cloud-topbar-btn.is-error {
+  color: #d97706;
+}
+
+.board.is-dark .topbar-btn.cloud-topbar-btn.is-offline,
+.board.is-dark .topbar-btn.cloud-topbar-btn.is-error {
+  color: #fbbf24;
+}
+
+.topbar-icon-badge-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.topbar-corner-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -1px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  border: 1.5px solid var(--island-bg, #ffffff);
+  background: #9ca3af;
+}
+
+.board.is-dark .topbar-corner-dot {
+  border-color: #232329;
+}
+
+.topbar-corner-dot.is-ok {
+  background: #22c55e;
+}
+
+.topbar-corner-dot.is-busy {
+  background: #6965db;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.topbar-corner-dot.is-warn {
+  background: #f59e0b;
+}
+
+/* Instant crisp hover tooltips on Board icon-only topbar controls */
+.topbar-btn.topbar-tip {
+  position: relative;
+}
+
+.topbar-btn.topbar-tip::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translate(-50%, -3px);
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: #1b1b22;
+  color: #f4f4f8;
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.12s ease, transform 0.12s ease, visibility 0.12s ease;
+  z-index: 60;
+}
+
+.board.is-dark .topbar-btn.topbar-tip::after {
+  background: #f2f2f7;
+  color: #16161c;
+}
+
+.topbar-btn.topbar-tip:hover::after,
+.topbar-btn.topbar-tip:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+}
+
+/* Keep rightmost button tooltip aligned inside viewport */
+.topbar-menu-wrap .topbar-btn.topbar-tip::after {
+  left: auto;
+  right: 0;
+  transform: translateY(-3px);
+}
+
+.topbar-menu-wrap .topbar-btn.topbar-tip:hover::after,
+.topbar-menu-wrap .topbar-btn.topbar-tip:focus-visible::after {
+  transform: translateY(0);
+}
+
+/* Compact Share & Export PDF dropdown */
+.topbar-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.topbar-share-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 214px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--island-bg, #ffffff);
+  border: 1px solid var(--island-border, rgba(127, 127, 150, 0.22));
+  box-shadow: 0 12px 32px rgba(15, 15, 30, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 65;
+}
+
+.board.is-dark .topbar-share-menu {
+  background: #232329;
+  border-color: #343440;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+}
+
+.topbar-share-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary, #1b1b1f);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+
+.board.is-dark .topbar-share-item {
+  color: #e8e8f0;
+}
+
+.topbar-share-item:hover {
   background: rgba(105, 101, 219, 0.12);
   color: #5652ce;
 }
 
-.board.is-dark .topbar-btn.present-topbar-btn {
+.board.is-dark .topbar-share-item:hover {
   background: rgba(168, 165, 255, 0.16);
-  color: #c6c3ff;
-}
-
-.topbar-btn.present-topbar-btn:hover {
-  background: rgba(105, 101, 219, 0.22);
+  color: #c8c5ff;
 }
 
 .topbar-pill-count {
