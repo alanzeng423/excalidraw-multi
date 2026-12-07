@@ -35,6 +35,7 @@ export default function ShareView() {
   const [state, setState] = useState({ status: "loading", data: null, error: "" });
   const [copying, setCopying] = useState(false);
   const [langCode, setLangCode] = useState(getSavedLang);
+  const [isDark, setIsDark] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -45,6 +46,7 @@ export default function ShareView() {
         markLegacyTextIds(data.elements);
         preloadSceneCjkFonts(data.elements);
         document.title = `${data.title} · Shared · Excalidraw`;
+        setIsDark(data.appState?.theme === "dark");
         setState({ status: "ready", data, error: "" });
       })
       .catch((err) => {
@@ -209,16 +211,63 @@ export default function ShareView() {
   const isZh = langCode === "zh-CN";
 
   return (
-    <div className="board">
+    <div className={`board share-board ${isDark ? "is-dark" : ""}`}>
+      <header className={`share-mobile-bar ${isDark ? "is-dark" : ""}`}>
+        <button
+          type="button"
+          className="topbar-btn icon-only mobile-hdr-btn"
+          title={isZh ? "返回画板列表" : "Back to boards"}
+          aria-label={isZh ? "返回画板列表" : "Back to boards"}
+          onClick={() => navigate("/")}
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M19 12H5" />
+            <path d="m12 19-7-7 7-7" />
+          </svg>
+        </button>
+        <span className="share-badge">{isZh ? "只读" : "Read-only"}</span>
+        <span className="share-mobile-title" title={state.data.title}>
+          {state.data.title}
+        </span>
+        <button
+          type="button"
+          className="topbar-btn is-primary share-mobile-copy-btn"
+          disabled={copying}
+          onClick={handleCopyToMyBoards}
+        >
+          {copying
+            ? isZh
+              ? "复制中…"
+              : "Copying…"
+            : isZh
+              ? "保存到我的画板"
+              : "Copy board"}
+        </button>
+      </header>
       <Excalidraw
         excalidrawAPI={setApi}
         initialData={initialData}
+        onChange={(_elements, appState) => {
+          const dark = appState?.theme === "dark";
+          setIsDark((prev) => (prev === dark ? prev : dark));
+        }}
         langCode={langCode}
         viewModeEnabled={true}
         validateEmbeddable={validateEmbeddable}
         renderEmbeddable={renderEmbeddable}
         UIOptions={{ canvasActions: { toggleTheme: true } }}
-        renderTopRightUI={() => (
+        renderTopRightUI={(isMobile) =>
+          isMobile ? null : (
           <div className="board-topbar-island share-topbar">
             <button
               type="button"

@@ -480,6 +480,7 @@ export default function Home() {
     }
   });
   const [collapsedFolders, setCollapsedFolders] = useState({});
+  const [mobileFoldersOpen, setMobileFoldersOpen] = useState(false);
   const [creatingFolderParent, setCreatingFolderParent] = useState(undefined); // undefined=none, null=root, string=parentId
   const [newFolderName, setNewFolderName] = useState("");
   const [editingFolderId, setEditingFolderId] = useState(null);
@@ -1243,7 +1244,7 @@ export default function Home() {
     if (
       target instanceof Element &&
       target.closest(
-        ".bar-island, .board-tile, .folder-item, .subfolder-card, .modal-backdrop, .ctx-menu, .batch-bar"
+        ".bar-island, .mobile-folder-bar, .board-tile, .folder-item, .subfolder-card, .modal-backdrop, .ctx-menu, .batch-bar"
       )
     ) {
       return;
@@ -1251,9 +1252,9 @@ export default function Home() {
     openContextMenu(e, { kind: "canvas" });
   };
 
-  // Rubber-band marquee box selection on empty background
+  // Rubber-band marquee box selection on empty background (mouse / pen only, keep touch scrolling native)
   const handleCanvasPointerDown = (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || e.pointerType === "touch") return;
     if (davModalOpen || editingId || editingFolderId || creatingFolderParent !== undefined) {
       return;
     }
@@ -1261,7 +1262,7 @@ export default function Home() {
     if (
       !(target instanceof Element) ||
       target.closest(
-        ".bar-island, .folder-sidebar, .board-tile, .subfolder-card, .modal-backdrop, .ctx-menu, .batch-bar, .move-popover, button, input, a, textarea, select"
+        ".bar-island, .mobile-folder-bar, .folder-sidebar, .board-tile, .subfolder-card, .modal-backdrop, .ctx-menu, .batch-bar, .move-popover, button, input, a, textarea, select"
       )
     ) {
       return;
@@ -1344,6 +1345,7 @@ export default function Home() {
                 onClick={() => {
                   setQuery("");
                   setActiveFolder(folder.id);
+                  setMobileFoldersOpen(false);
                 }}
                 onContextMenu={(e) => handleFolderContextMenu(e, folder)}
                 onDragOver={(e) => handleFolderDragOver(e, folder.id)}
@@ -1924,7 +1926,71 @@ export default function Home() {
           </div>
         ) : (
           <div className="workspace-layout">
-            <aside className="island folder-sidebar" aria-label={isZh ? "文件夹目录" : "Folder directory"}>
+            <div className="mobile-folder-bar" aria-label={isZh ? "快速切换视图" : "Quick views"}>
+              <button
+                type="button"
+                className={`mobile-folder-pill ${activeFolder === "all" && !query.trim() ? "active" : ""}`}
+                onClick={() => {
+                  setQuery("");
+                  setActiveFolder("all");
+                  setMobileFoldersOpen(false);
+                }}
+              >
+                <span>{isZh ? "全部" : "All"}</span>
+                <span className="mobile-folder-pill-cnt">{boards.length}</span>
+              </button>
+              <button
+                type="button"
+                className={`mobile-folder-pill ${activeFolder === "unfiled" && !query.trim() ? "active" : ""}`}
+                onClick={() => {
+                  setQuery("");
+                  setActiveFolder("unfiled");
+                  setMobileFoldersOpen(false);
+                }}
+              >
+                <span>{isZh ? "未归类" : "Unfiled"}</span>
+                <span className="mobile-folder-pill-cnt">{unfiledCount}</span>
+              </button>
+              <button
+                type="button"
+                className={`mobile-folder-pill ${activeFolder === "trash" ? "active" : ""}`}
+                onClick={() => {
+                  setQuery("");
+                  setActiveFolder("trash");
+                  setMobileFoldersOpen(false);
+                }}
+              >
+                <span>{isZh ? "回收站" : "Trash"}</span>
+                <span className="mobile-folder-pill-cnt">{trashedBoards.length}</span>
+              </button>
+              <button
+                type="button"
+                className={`mobile-folder-pill is-toggle ${
+                  mobileFoldersOpen ||
+                  (activeFolder !== "all" &&
+                    activeFolder !== "unfiled" &&
+                    activeFolder !== "trash")
+                    ? "active"
+                    : ""
+                }`}
+                aria-expanded={mobileFoldersOpen}
+                onClick={() => setMobileFoldersOpen((v) => !v)}
+              >
+                <span>
+                  {folderMap.has(activeFolder)
+                    ? folderMap.get(activeFolder).name
+                    : isZh
+                      ? `文件夹 (${folders.length})`
+                      : `Folders (${folders.length})`}
+                </span>
+                <span aria-hidden="true">{mobileFoldersOpen ? "▴" : "▾"}</span>
+              </button>
+            </div>
+
+            <aside
+              className={`island folder-sidebar ${mobileFoldersOpen ? "is-mobile-open" : ""}`}
+              aria-label={isZh ? "文件夹目录" : "Folder directory"}
+            >
               <div className="folder-nav-group">
                 <button
                   type="button"
@@ -1932,6 +1998,7 @@ export default function Home() {
                   onClick={() => {
                     setQuery("");
                     setActiveFolder("all");
+                    setMobileFoldersOpen(false);
                   }}
                 >
                   <span className="folder-icon-wrap">
@@ -1952,6 +2019,7 @@ export default function Home() {
                   onClick={() => {
                     setQuery("");
                     setActiveFolder("unfiled");
+                    setMobileFoldersOpen(false);
                   }}
                   onDragOver={(e) => handleFolderDragOver(e, "unfiled")}
                   onDragLeave={() => {
@@ -1975,6 +2043,7 @@ export default function Home() {
                   onClick={() => {
                     setQuery("");
                     setActiveFolder("trash");
+                    setMobileFoldersOpen(false);
                   }}
                   onDragOver={(e) => handleFolderDragOver(e, "trash")}
                   onDragLeave={() => {

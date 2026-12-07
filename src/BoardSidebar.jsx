@@ -19,6 +19,7 @@ function formatDefaultBoardTitle() {
 
 export default function BoardSidebar({
   open,
+  isMobile = false,
   onToggleOpen,
   activeTab,
   onTabChange,
@@ -45,6 +46,8 @@ export default function BoardSidebar({
   onOpenFontSettings,
   onOpenSlugSettings,
   onOpenHistory,
+  onOpenCloudSync,
+  onInsertTable,
   onStartPresentation,
   onOpenPdfExport,
   onMoveFrameSlide,
@@ -160,10 +163,15 @@ export default function BoardSidebar({
     await loadDirectory();
   };
 
+  const closeIfMobile = () => {
+    if (isMobile) onToggleOpen?.();
+  };
+
   const handleJumpToOutline = (item) => {
     const jumped = jumpToOutlineItem(api, item);
     if (jumped) {
       setActiveOutlineId(item.id);
+      closeIfMobile();
     }
   };
 
@@ -241,6 +249,7 @@ export default function BoardSidebar({
                   title={b.title}
                   onClick={() => {
                     if (b.id !== boardId) onSwitchBoard(b, boards);
+                    closeIfMobile();
                   }}
                 >
                   <svg
@@ -271,6 +280,7 @@ export default function BoardSidebar({
   };
 
   if (!open) {
+    if (isMobile) return null;
     return (
       <button
         type="button"
@@ -300,10 +310,18 @@ export default function BoardSidebar({
   const unfiledBoards = boardsByFolder.get(null) || [];
 
   return (
-    <aside
-      className={`board-sidebar ${isDark ? "is-dark" : ""}`}
-      aria-label={isZh ? "画板工作区边栏" : "Board workspace sidebar"}
-    >
+    <>
+      {isMobile && (
+        <div
+          className="bsb-mobile-backdrop"
+          onClick={onToggleOpen}
+          aria-hidden="true"
+        />
+      )}
+      <aside
+        className={`board-sidebar ${isDark ? "is-dark" : ""} ${isMobile ? "is-mobile" : ""}`}
+        aria-label={isZh ? "画板工作区边栏" : "Board workspace sidebar"}
+      >
       {/* Top header */}
       <div className="bsb-header">
         <button
@@ -323,7 +341,10 @@ export default function BoardSidebar({
               className="bsb-icon-btn"
               title={isZh ? "跨画板全文搜索 (⌘K / Ctrl+K)" : "Global full-text search (⌘K / Ctrl+K)"}
               aria-label={isZh ? "全局全文搜索" : "Global search"}
-              onClick={onOpenGlobalSearch}
+              onClick={() => {
+                closeIfMobile();
+                onOpenGlobalSearch();
+              }}
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <circle cx="11" cy="11" r="7" />
@@ -387,8 +408,18 @@ export default function BoardSidebar({
           className={`bsb-tab ${activeTab === "props" ? "active" : ""}`}
           onClick={() => onTabChange("props")}
         >
-          <span>{isZh ? "属性" : "Style"}</span>
-          {hasPropsPanel && <span className="bsb-tab-dot" aria-hidden="true" />}
+          <span>
+            {isMobile
+              ? isZh
+                ? "设置"
+                : "Prefs"
+              : isZh
+                ? "属性"
+                : "Style"}
+          </span>
+          {!isMobile && hasPropsPanel && (
+            <span className="bsb-tab-dot" aria-hidden="true" />
+          )}
         </button>
       </div>
 
@@ -489,6 +520,7 @@ export default function BoardSidebar({
                       className={`bsb-board-row ${b.id === boardId ? "active" : ""}`}
                       onClick={() => {
                         if (b.id !== boardId) onSwitchBoard(b, boards);
+                        closeIfMobile();
                       }}
                     >
                       <svg className="bsb-board-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -536,6 +568,7 @@ export default function BoardSidebar({
                         title={b.title}
                         onClick={() => {
                           if (b.id !== boardId) onSwitchBoard(b, boards);
+                          closeIfMobile();
                         }}
                       >
                         <svg className="bsb-board-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -568,7 +601,10 @@ export default function BoardSidebar({
                 <button
                   type="button"
                   className="bsb-mini-link"
-                  onClick={onFocusNoteAnchor}
+                  onClick={() => {
+                    closeIfMobile();
+                    onFocusNoteAnchor?.();
+                  }}
                   title={isZh ? "定位到起始笔记区" : "Jump to starting note"}
                 >
                   {isZh ? "定位笔记" : "Go to note"}
@@ -592,7 +628,10 @@ export default function BoardSidebar({
                 className="bsb-slides-btn is-primary"
                 disabled={visibleSlideCount === 0}
                 title={isZh ? "从第一页开始全屏演示 (Alt+P)" : "Start slide presentation (Alt+P)"}
-                onClick={() => onStartPresentation?.(null)}
+                onClick={() => {
+                  closeIfMobile();
+                  onStartPresentation?.(null);
+                }}
               >
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <path d="M6 4l15 8-15 8V4z" />
@@ -605,7 +644,10 @@ export default function BoardSidebar({
                 type="button"
                 className="bsb-slides-btn"
                 title={isZh ? "按画框导出多页 PDF" : "Export slides as PDF"}
-                onClick={() => onOpenPdfExport?.()}
+                onClick={() => {
+                  closeIfMobile();
+                  onOpenPdfExport?.();
+                }}
               >
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -743,22 +785,60 @@ export default function BoardSidebar({
         );
       })()}
 
-      {/* Tab 3: Docked Excalidraw Properties Slot */}
+      {/* Tab 3: Docked Excalidraw Properties Slot (or Quick Settings on mobile) */}
       {activeTab === "props" && (
         <div className="bsb-body bsb-props-body">
-          {!hasPropsPanel && (
+          {(isMobile || !hasPropsPanel) && (
             <div className="bsb-props-empty">
               <div className="bsb-empty-title">
-                {isZh ? "属性面板已固定于此" : "Style inspector docked here"}
+                {isMobile
+                  ? isZh
+                    ? "画板偏好与快捷工具"
+                    : "Board settings & tools"
+                  : isZh
+                    ? "属性面板已固定于此"
+                    : "Style inspector docked here"}
               </div>
               <p className="bsb-empty-desc">
-                {isZh
-                  ? "选中画布上的文字、图形、连线或交互表格，或切换到绘图工具后，样式控件将直接固定在此区域显示。"
-                  : "Select any text, shape, or table on the canvas to edit its properties right here without floating overlap."}
+                {isMobile
+                  ? isZh
+                    ? "选中元素后请使用底部编辑栏调整样式；下方可快速切换画板设置与常用工具。"
+                    : "Use the bottom bar to style selected items; toggle board preferences and tools below."
+                  : isZh
+                    ? "选中画布上的文字、图形、连线或交互表格，或切换到绘图工具后，样式控件将直接固定在此区域显示。"
+                    : "Select any text, shape, or table on the canvas to edit its properties right here without floating overlap."}
               </p>
 
               {!readOnly && (
                 <div className="bsb-quick-prefs">
+                  {isMobile && onInsertTable && (
+                    <button
+                      type="button"
+                      className="bsb-pref-row"
+                      onClick={() => {
+                        closeIfMobile();
+                        onInsertTable();
+                      }}
+                    >
+                      <span>{isZh ? "插入交互表格" : "Insert table"}</span>
+                      <span className="bsb-pref-pill">+</span>
+                    </button>
+                  )}
+
+                  {isMobile && onOpenCloudSync && (
+                    <button
+                      type="button"
+                      className="bsb-pref-row"
+                      onClick={() => {
+                        closeIfMobile();
+                        onOpenCloudSync();
+                      }}
+                    >
+                      <span>{isZh ? "个人云同步 (E2EE)" : "Cloud Sync (E2EE)"}</span>
+                      <span className="bsb-pref-pill">{isZh ? "配置" : "Sync"}</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     className={`bsb-pref-row ${nativeMd ? "is-on" : ""}`}
@@ -792,7 +872,10 @@ export default function BoardSidebar({
                     <button
                       type="button"
                       className="bsb-pref-row"
-                      onClick={onOpenFontSettings}
+                      onClick={() => {
+                        closeIfMobile();
+                        onOpenFontSettings();
+                      }}
                     >
                       <span>{isZh ? "默认字体" : "Default fonts"}</span>
                       <span className="bsb-pref-pill bsb-pref-truncate">
@@ -811,7 +894,10 @@ export default function BoardSidebar({
                     <button
                       type="button"
                       className={`bsb-pref-row ${boardSlug ? "is-on" : ""}`}
-                      onClick={onOpenSlugSettings}
+                      onClick={() => {
+                        closeIfMobile();
+                        onOpenSlugSettings();
+                      }}
                     >
                       <span>{isZh ? "自定义链接" : "Custom slug"}</span>
                       <span className="bsb-pref-pill bsb-pref-truncate">
@@ -824,7 +910,10 @@ export default function BoardSidebar({
                     <button
                       type="button"
                       className="bsb-pref-row"
-                      onClick={onOpenHistory}
+                      onClick={() => {
+                        closeIfMobile();
+                        onOpenHistory();
+                      }}
                     >
                       <span>{isZh ? "版本历史快照" : "Version history"}</span>
                       <span className="bsb-pref-pill">
@@ -837,7 +926,10 @@ export default function BoardSidebar({
                     <button
                       type="button"
                       className="bsb-pref-row"
-                      onClick={onOpenPdfExport}
+                      onClick={() => {
+                        closeIfMobile();
+                        onOpenPdfExport();
+                      }}
                     >
                       <span>{isZh ? "导出为 PDF" : "Export to PDF"}</span>
                       <span className="bsb-pref-pill">PDF</span>
@@ -885,7 +977,10 @@ export default function BoardSidebar({
                     <button
                       type="button"
                       className="bsb-pref-row"
-                      onClick={onCreateNoteAnchor}
+                      onClick={() => {
+                        closeIfMobile();
+                        onCreateNoteAnchor?.();
+                      }}
                     >
                       <span>{isZh ? "插入起始笔记框" : "Add starting note box"}</span>
                       <span className="bsb-pref-pill">+</span>
@@ -898,5 +993,6 @@ export default function BoardSidebar({
         </div>
       )}
     </aside>
+    </>
   );
 }

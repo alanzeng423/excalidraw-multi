@@ -697,6 +697,9 @@ export default function TextStylePanel({
   const togglePopover = useCallback((kind, triggerEl) => {
     setOpenPopover((prev) => {
       if (prev && prev.kind === kind) return null;
+      if (typeof window !== "undefined" && window.innerWidth <= 768) {
+        return { kind, isMobile: true, top: 0, left: 0 };
+      }
       const panel = document.querySelector(".App-menu__left") || triggerEl;
       const panelRect = panel?.getBoundingClientRect();
       const trigRect = triggerEl?.getBoundingClientRect();
@@ -707,9 +710,12 @@ export default function TextStylePanel({
           : kind === "heading"
             ? 188
             : 112;
-      const left = Math.min(
-        window.innerWidth - popWidth - 10,
-        (panelRect ? panelRect.right : trigRect?.right || 200) + 10
+      const left = Math.max(
+        10,
+        Math.min(
+          window.innerWidth - popWidth - 10,
+          (panelRect ? panelRect.right : trigRect?.right || 200) + 10
+        )
       );
       const top = Math.max(
         56,
@@ -718,7 +724,7 @@ export default function TextStylePanel({
           (trigRect?.top || 140) - (kind === "cjk" ? 24 : 8)
         )
       );
-      return { kind, top, left };
+      return { kind, isMobile: false, top, left };
     });
   }, []);
 
@@ -1292,15 +1298,30 @@ export default function TextStylePanel({
           cjkBtnHostEl
         )}
 
-      {/* Floating Popovers (anchored beside left panel, matching Excalidraw's native Island popovers) */}
+      {/* Mobile sheet backdrop for floating popovers */}
+      {openPopover?.isMobile &&
+        createPortal(
+          <div
+            className="md-pop-mobile-backdrop"
+            aria-hidden="true"
+            onClick={() => setOpenPopover(null)}
+          />,
+          document.body
+        )}
+
+      {/* Floating Popovers (anchored beside left panel on desktop, bottom sheet on mobile) */}
       {openPopover?.kind === "cjk" &&
         createPortal(
           <div
             ref={popoverRef}
             className={`Island properties-content md-panel-popover md-cjk-popover ${
               isDarkTheme ? "is-dark" : ""
-            }`}
-            style={{ top: `${openPopover.top}px`, left: `${openPopover.left}px` }}
+            } ${openPopover.isMobile ? "is-mobile-sheet" : ""}`}
+            style={
+              openPopover.isMobile
+                ? undefined
+                : { top: `${openPopover.top}px`, left: `${openPopover.left}px` }
+            }
             role="listbox"
             aria-label={isZh ? "选择中文字体" : "Choose Chinese font"}
             onMouseDown={preventBlur}
@@ -1373,8 +1394,12 @@ export default function TextStylePanel({
             ref={popoverRef}
             className={`Island properties-content md-panel-popover md-heading-popover ${
               isDarkTheme ? "is-dark" : ""
-            }`}
-            style={{ top: `${openPopover.top}px`, left: `${openPopover.left}px` }}
+            } ${openPopover.isMobile ? "is-mobile-sheet" : ""}`}
+            style={
+              openPopover.isMobile
+                ? undefined
+                : { top: `${openPopover.top}px`, left: `${openPopover.left}px` }
+            }
             role="menu"
             aria-label={isZh ? "选择标题级别" : "Choose heading level"}
             onMouseDown={preventBlur}
@@ -1426,8 +1451,12 @@ export default function TextStylePanel({
             ref={popoverRef}
             className={`Island properties-content md-panel-popover md-swatch-popover ${
               isDarkTheme ? "is-dark" : ""
-            }`}
-            style={{ top: `${openPopover.top}px`, left: `${openPopover.left}px` }}
+            } ${openPopover.isMobile ? "is-mobile-sheet" : ""}`}
+            style={
+              openPopover.isMobile
+                ? undefined
+                : { top: `${openPopover.top}px`, left: `${openPopover.left}px` }
+            }
             role="dialog"
             aria-label={isZh ? "局部字色" : "Inline text color"}
             onMouseDown={preventBlur}
@@ -1475,8 +1504,12 @@ export default function TextStylePanel({
             ref={popoverRef}
             className={`Island properties-content md-panel-popover md-swatch-popover ${
               isDarkTheme ? "is-dark" : ""
-            }`}
-            style={{ top: `${openPopover.top}px`, left: `${openPopover.left}px` }}
+            } ${openPopover.isMobile ? "is-mobile-sheet" : ""}`}
+            style={
+              openPopover.isMobile
+                ? undefined
+                : { top: `${openPopover.top}px`, left: `${openPopover.left}px` }
+            }
             role="dialog"
             aria-label={isZh ? "局部高亮" : "Inline highlight"}
             onMouseDown={preventBlur}

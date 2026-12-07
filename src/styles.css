@@ -71,6 +71,7 @@ body,
 #root {
   margin: 0;
   height: 100%;
+  -webkit-text-size-adjust: 100%;
 }
 
 body {
@@ -83,6 +84,8 @@ body {
 
 .canvas-page {
   min-height: 100%;
+  min-height: 100dvh;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   display: flex;
   flex-direction: column;
   color: var(--text-primary);
@@ -106,7 +109,10 @@ body {
   z-index: 20;
   display: flex;
   justify-content: center;
-  padding: 12px 16px 6px;
+  padding: calc(12px + env(safe-area-inset-top, 0px))
+    max(16px, env(safe-area-inset-right, 0px))
+    6px
+    max(16px, env(safe-area-inset-left, 0px));
   pointer-events: none;
 }
 
@@ -1688,6 +1694,7 @@ body.is-marquee-selecting * {
 .board {
   display: flex;
   height: 100%;
+  height: 100dvh;
   width: 100%;
   position: relative;
   overflow: hidden;
@@ -7714,4 +7721,597 @@ body.is-marquee-selecting * {
   border-radius: 9px;
   border: 1px solid var(--border-subtle, rgba(127, 127, 150, 0.16));
   background: var(--surface-subtle, rgba(127, 127, 150, 0.04));
+}
+
+/* ===== Mobile & Touch Web Adaptation ===== */
+
+/* Default hidden desktop-only mobile elements */
+.mobile-folder-bar,
+.share-mobile-bar {
+  display: none;
+}
+
+/* Touch device hygiene: prevent sticky hover tooltips & reveal hover-only controls */
+@media (hover: none), (pointer: coarse) {
+  button,
+  a {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .topbar-btn.topbar-tip::after {
+    display: none !important;
+  }
+
+  .tile-select-chk {
+    opacity: 0.82;
+    transform: scale(1);
+    width: 24px;
+    height: 24px;
+  }
+
+  .tile-actions {
+    opacity: 1;
+  }
+
+  .folder-row-actions,
+  .bsb-frame-actions {
+    opacity: 1;
+  }
+
+  .bsb-row-add {
+    opacity: 0.85;
+    width: 26px;
+    height: 26px;
+  }
+
+  .present-mini-btn {
+    min-width: 28px;
+    height: 28px;
+  }
+
+  .search-kbd,
+  .gsearch-kbd-chip,
+  .gsearch-esc-kbd,
+  .gsearch-footer-keys {
+    display: none;
+  }
+}
+
+/* Home compact mobile folder pills & collapsible folder sidebar */
+@media (max-width: 820px) {
+  .mobile-folder-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    padding: 2px 1px 4px;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .mobile-folder-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mobile-folder-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+    background: var(--island-bg);
+    color: var(--text-secondary);
+    font-family: var(--font-ui);
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
+    cursor: pointer;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+
+  .mobile-folder-pill.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-soft-text);
+    font-weight: 600;
+  }
+
+  .mobile-folder-pill.is-toggle {
+    max-width: 210px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mobile-folder-pill-cnt {
+    font-size: 11px;
+    opacity: 0.72;
+  }
+
+  .folder-sidebar {
+    display: none;
+  }
+
+  .folder-sidebar.is-mobile-open {
+    display: flex;
+    position: static;
+    max-height: min(44dvh, 320px);
+  }
+}
+
+/* Board dedicated mobile header (avoids collision with Excalidraw's mobile toolbar) */
+.mobile-board-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 28;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: calc(46px + env(safe-area-inset-top, 0px));
+  padding: calc(4px + env(safe-area-inset-top, 0px))
+    max(8px, env(safe-area-inset-right, 0px))
+    4px
+    max(8px, env(safe-area-inset-left, 0px));
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid #ececf4;
+  color: #1b1b1f;
+  font-family: var(--font-ui);
+}
+
+.mobile-board-header.is-dark {
+  background: rgba(35, 35, 41, 0.92);
+  border-bottom-color: #32323c;
+  color: #e4e4ea;
+}
+
+.mobile-hdr-btn {
+  width: 34px !important;
+  height: 34px !important;
+  flex-shrink: 0;
+  border-radius: 8px;
+  color: inherit;
+}
+
+.mobile-hdr-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-soft-text);
+}
+
+.mobile-board-header.is-dark .mobile-hdr-btn.is-active {
+  background: #31304f;
+  color: #d6d4ff;
+}
+
+.mobile-hdr-title {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-ui);
+  font-size: 16px;
+  font-weight: 600;
+  outline: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mobile-hdr-title:focus {
+  background: rgba(127, 127, 150, 0.12);
+  border-color: var(--accent);
+}
+
+.mobile-hdr-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.mobile-board-header .topbar-share-menu {
+  top: calc(100% + 6px);
+  right: 0;
+  max-width: calc(100vw - 16px);
+}
+
+.mobile-board-header .topbar-share-item {
+  padding: 10px 12px;
+  font-size: 13.5px;
+  white-space: normal;
+}
+
+/* Offset Excalidraw's top toolbar & board banners cleanly below mobile header */
+.board.is-mobile:not(.is-presenting) .excalidraw .FixedSideContainer_side_top {
+  top: calc(48px + env(safe-area-inset-top, 0px) + var(--editor-container-padding, 6px));
+  padding-top: 0;
+}
+
+.board.is-mobile .banner {
+  top: calc(48px + env(safe-area-inset-top, 0px));
+  max-width: calc(100vw - 16px);
+  font-size: 12px;
+  padding: 6px 10px;
+  text-align: center;
+}
+
+.board.is-mobile .note-anchor-bar {
+  max-width: calc(100vw - 16px);
+  flex-wrap: wrap;
+  white-space: normal;
+  gap: 5px;
+  padding: 6px 8px;
+}
+
+.board.is-mobile .note-anchor-btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+/* Mobile BoardSidebar drawer + backdrop + interactive Settings tab */
+.bsb-mobile-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 44;
+  background: rgba(15, 15, 28, 0.38);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+
+.board-sidebar.is-mobile {
+  position: fixed;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 45;
+  width: min(304px, 84vw);
+  flex: none;
+  height: 100%;
+  height: 100dvh;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  box-shadow: 8px 0 28px rgba(0, 0, 0, 0.22);
+}
+
+.board-sidebar.is-mobile .bsb-search-input,
+.board-sidebar.is-mobile .bsb-new-folder-input {
+  font-size: 16px;
+  height: 34px;
+}
+
+.board-sidebar.is-mobile .bsb-tab {
+  height: 32px;
+  font-size: 12.5px;
+}
+
+.board-sidebar.is-mobile .bsb-board-row,
+.board-sidebar.is-mobile .bsb-folder-row,
+.board-sidebar.is-mobile .bsb-outline-item {
+  min-height: 36px;
+}
+
+.board-sidebar.is-mobile .bsb-pref-row {
+  min-height: 40px;
+}
+
+.board-sidebar.is-mobile .bsb-icon-btn {
+  width: 32px;
+  height: 32px;
+}
+
+.board.is-mobile.has-sidebar-open[data-sidebar-tab="props"] .bsb-props-body {
+  pointer-events: auto;
+  overflow-y: auto;
+}
+
+.board.is-mobile.has-sidebar-open[data-sidebar-tab="props"] .excalidraw .App-menu__left {
+  position: static !important;
+  width: auto !important;
+  height: auto !important;
+  max-height: none !important;
+}
+
+/* ShareView mobile bar (Excalidraw hides App-top-bar in viewModeEnabled mobile) */
+@media (max-width: 768px) {
+  .share-mobile-bar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 28;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: calc(46px + env(safe-area-inset-top, 0px));
+    padding: calc(4px + env(safe-area-inset-top, 0px))
+      max(10px, env(safe-area-inset-right, 0px))
+      4px
+      max(8px, env(safe-area-inset-left, 0px));
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid #ececf4;
+    color: #1b1b1f;
+    font-family: var(--font-ui);
+  }
+
+  .share-mobile-bar.is-dark {
+    background: rgba(35, 35, 41, 0.92);
+    border-bottom-color: #32323c;
+    color: #e4e4ea;
+  }
+
+  .share-mobile-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 14px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .share-mobile-copy-btn {
+    height: 32px;
+    padding: 0 11px;
+    font-size: 12.5px;
+    flex-shrink: 0;
+  }
+
+  .share-board .share-topbar {
+    display: none;
+  }
+
+  .share-board .excalidraw .FixedSideContainer_side_top {
+    top: calc(48px + env(safe-area-inset-top, 0px) + var(--editor-container-padding, 6px));
+    padding-top: 0;
+  }
+}
+
+/* TextStylePanel mobile bottom-sheet popovers */
+.md-pop-mobile-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1190;
+  background: rgba(15, 15, 28, 0.36);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+
+.md-panel-popover.is-mobile-sheet {
+  position: fixed !important;
+  left: 10px !important;
+  right: 10px !important;
+  top: auto !important;
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px)) !important;
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  max-height: min(64dvh, 460px);
+  z-index: 1200;
+  border-radius: 16px;
+  padding: 12px 14px 14px;
+  gap: 10px;
+  box-shadow: 0 -8px 34px rgba(15, 15, 28, 0.24);
+}
+
+.md-panel-popover.is-mobile-sheet .md-pop-head {
+  font-size: 13px;
+  padding: 2px 2px 8px;
+}
+
+.md-panel-popover.is-mobile-sheet .md-cjk-pop-scroll {
+  max-height: min(48dvh, 360px);
+}
+
+.md-panel-popover.is-mobile-sheet .md-cjk-option,
+.md-panel-popover.is-mobile-sheet .md-heading-opt {
+  padding: 10px;
+  min-height: 40px;
+}
+
+.md-panel-popover.is-mobile-sheet .md-pop-swatch-bar {
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.md-panel-popover.is-mobile-sheet .md-pop-swatches {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.md-panel-popover.is-mobile-sheet .md-swatch,
+.md-panel-popover.is-mobile-sheet .md-swatch-clear {
+  width: 32px;
+  height: 32px;
+}
+
+/* Home mobile layout polish (2-column grid, anti-iOS-zoom search, responsive batch bar) */
+@media (max-width: 680px) {
+  .canvas-topbar {
+    padding: calc(8px + env(safe-area-inset-top, 0px))
+      max(10px, env(safe-area-inset-right, 0px))
+      4px
+      max(10px, env(safe-area-inset-left, 0px));
+  }
+
+  .canvas-main {
+    padding: 6px max(10px, env(safe-area-inset-right, 0px)) 40px
+      max(10px, env(safe-area-inset-left, 0px));
+  }
+
+  .bar-island {
+    gap: 6px;
+  }
+
+  .tool-group {
+    margin-left: auto;
+  }
+
+  .canvas-search {
+    font-size: 16px;
+    height: 36px;
+  }
+
+  .tool-btn {
+    height: 34px;
+  }
+
+  .tool-btn.icon-only {
+    width: 34px;
+    height: 34px;
+  }
+
+  .board-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .tile-body {
+    padding: 8px 9px;
+  }
+
+  .tile-footer {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .tile-actions {
+    margin-left: auto;
+  }
+
+  .tile-icon-btn {
+    width: 26px;
+    height: 26px;
+  }
+
+  .tile-rename {
+    font-size: 16px;
+  }
+
+  .batch-bar {
+    width: calc(100vw - 16px);
+    max-width: 420px;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    flex-wrap: wrap;
+    justify-content: center;
+    padding: 8px 10px;
+    gap: 6px;
+  }
+}
+
+@media (max-width: 370px) {
+  .board-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Modals, GlobalSearch & Presentation HUD on narrow mobile screens */
+@media (max-width: 640px) {
+  .modal-backdrop:not(.gsearch-backdrop) {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .modal-backdrop:not(.gsearch-backdrop) .modal-card {
+    width: 100%;
+    max-width: 100%;
+    max-height: 90vh;
+    max-height: 90dvh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    border-radius: 16px 16px 0 0;
+    border-bottom: none;
+    padding: 18px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .modal-card input[type="text"],
+  .modal-card input[type="url"],
+  .modal-card input[type="password"],
+  .modal-card input[type="search"],
+  .modal-card input[type="number"],
+  .modal-card select,
+  .modal-card textarea {
+    font-size: 16px;
+  }
+
+  .gsearch-backdrop {
+    padding: calc(10px + env(safe-area-inset-top, 0px))
+      8px
+      calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .gsearch-dialog {
+    width: 100%;
+    max-height: 86vh;
+    max-height: 86dvh;
+    border-radius: 14px;
+  }
+
+  .gsearch-input {
+    font-size: 16px;
+  }
+
+  .cloud-hover-popover {
+    left: 0;
+    right: auto;
+    width: min(280px, calc(100vw - 36px));
+  }
+
+  .present-hud {
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    max-width: calc(100vw - 16px);
+    padding: 5px 7px;
+    gap: 3px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .present-hud::-webkit-scrollbar {
+    display: none;
+  }
+
+  .present-hud-btn {
+    height: 36px;
+    padding: 0 8px;
+  }
+
+  .present-hud-counter {
+    height: 36px;
+    padding: 0 8px;
+    max-width: 112px;
+  }
+
+  .present-hud-title {
+    display: none;
+  }
+
+  .present-side-nav {
+    display: none;
+  }
+
+  .present-drawer-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .present-drawer {
+    width: 100%;
+    max-height: 80vh;
+    max-height: 80dvh;
+    border-radius: 16px 16px 0 0;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  }
 }

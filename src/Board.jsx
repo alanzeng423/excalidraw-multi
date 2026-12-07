@@ -112,12 +112,20 @@ const SIDEBAR_OPEN_KEY = "excalidraw-multi:board-sidebar-open";
 const SIDEBAR_TAB_KEY = "excalidraw-multi:board-sidebar-tab";
 
 function getInitialSidebarOpen() {
+  if (typeof window !== "undefined" && window.innerWidth <= 768) {
+    return false;
+  }
   try {
     const saved = localStorage.getItem(SIDEBAR_OPEN_KEY);
     if (saved === "1") return true;
     if (saved === "0") return false;
   } catch {}
   return typeof window !== "undefined" ? window.innerWidth >= 900 : true;
+}
+
+function getIsMobileViewport() {
+  if (typeof window === "undefined") return false;
+  return window.innerWidth <= 768;
 }
 
 function getInitialSidebarTab() {
@@ -210,7 +218,20 @@ function BoardCanvas({ id }) {
   const [pendingAgentConfirm, setPendingAgentConfirm] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(getInitialSidebarOpen);
   const [sidebarTab, setSidebarTab] = useState(getInitialSidebarTab);
+  const [isMobileViewport, setIsMobileViewport] = useState(getIsMobileViewport);
   const [isDark, setIsDark] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(max-width: 768px)");
+    const sync = () => {
+      const mobile = mq.matches;
+      setIsMobileViewport(mobile);
+      if (mobile) setSidebarOpen(false);
+    };
+    mq.addEventListener?.("change", sync);
+    return () => mq.removeEventListener?.("change", sync);
+  }, []);
   const [outlineItems, setOutlineItems] = useState([]);
   const [hasPropsPanel, setHasPropsPanel] = useState(false);
   const [noteAnchorState, setNoteAnchorState] = useState(null); // { id, pinned, showBorder, isPlaceholder, selected, left, top }
@@ -726,7 +747,11 @@ function BoardCanvas({ id }) {
 
         const isResizing = Boolean(appState?.resizingElement || appState?.isResizing);
         const newElType = appState?.newElement?.type;
+        const multiEl = appState?.multiElement;
         const isDrawingLinear = newElType === "line" || newElType === "arrow";
+        const isDrawingMultiLinear = Boolean(
+          multiEl && (multiEl.type === "line" || multiEl.type === "arrow")
+        );
         const isDrawingNew = Boolean(
           appState?.newElement &&
             newElType !== "freedraw" &&
@@ -747,7 +772,12 @@ function BoardCanvas({ id }) {
         );
 
         let resizingLinearEl = null;
-        if (isResizing && !isDrawingLinear && !isEditingLinear) {
+        if (
+          isResizing &&
+          !isDrawingLinear &&
+          !isDrawingMultiLinear &&
+          !isEditingLinear
+        ) {
           let cand = appState?.resizingElement || null;
           if (!cand) {
             const selIds = Object.keys(appState?.selectedElementIds || {}).filter(
@@ -773,7 +803,12 @@ function BoardCanvas({ id }) {
           sess.pendingLinearSnap = null;
           sess.linearBaseWorldPts = null;
           smartGuidesBusRef.current?.clear();
-        } else if (isDrawingLinear || isEditingLinear || resizingLinearEl) {
+        } else if (
+          isDrawingLinear ||
+          isDrawingMultiLinear ||
+          isEditingLinear ||
+          resizingLinearEl
+        ) {
           if (sess.fadeTimer) {
             clearTimeout(sess.fadeTimer);
             sess.fadeTimer = null;
@@ -791,6 +826,14 @@ function BoardCanvas({ id }) {
             activePointIndex = Array.isArray(linearEl?.points)
               ? linearEl.points.length - 1
               : 1;
+            sess.linearBaseWorldPts = null;
+          } else if (isDrawingMultiLinear) {
+            linearEl =
+              elements.find((e) => e && !e.isDeleted && e.id === multiEl.id) || multiEl;
+            activePointIndex = Array.isArray(linearEl?.points)
+              ? linearEl.points.length - 1
+              : 1;
+            allowPendingSnap = false;
             sess.linearBaseWorldPts = null;
           } else if (isEditingLinear) {
             linearEl =
@@ -2253,13 +2296,14 @@ function BoardCanvas({ id }) {
   return (
     <div
       className={`board ${sidebarOpen && !presenting ? "has-sidebar-open" : ""} ${
-        isDark ? "is-dark" : ""
-      } ${presenting ? "is-presenting" : ""}`}
+        isMobileViewport ? "is-mobile" : ""
+      } ${isDark ? "is-dark" : ""} ${presenting ? "is-presenting" : ""}`}
       data-sidebar-tab={sidebarOpen && !presenting ? sidebarTab : "closed"}
     >
       {!presenting && (
         <BoardSidebar
           open={sidebarOpen}
+          isMobile={isMobileViewport}
           onToggleOpen={() => setSidebarOpen((v) => !v)}
           activeTab={sidebarTab}
           onTabChange={setSidebarTab}
@@ -2286,6 +2330,8 @@ function BoardCanvas({ id }) {
           onOpenFontSettings={() => setFontModalOpen(true)}
           onOpenSlugSettings={() => setSlugModalOpen(true)}
           onOpenHistory={() => setHistoryOpen(true)}
+          onOpenCloudSync={() => setCloudSyncOpen(true)}
+          onInsertTable={handleInsertTableCard}
           onStartPresentation={handleStartPresentation}
           onOpenPdfExport={() => setPdfExportOpen(true)}
           onMoveFrameSlide={handleMoveFrameSlide}
@@ -2301,6 +2347,182 @@ function BoardCanvas({ id }) {
         onDragOverCapture={handleStageDragOverCapture}
         onDropCapture={handleStageDropCapture}
       >
+        {isMobileViewport && !presenting && (
+          <header
+            className={`mobile-board-header ${isDark ? "is-dark" : ""}`}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="topbar-btn icon-only mobile-hdr-btn"
+              aria-label={isZh ? "展开目录与大纲" : "Open workspace drawer"}
+              onClick={() => setSidebarOpen((v) => !v)}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2.5" />
+                <path d="M9 4v16" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="topbar-btn icon-only mobile-hdr-btn"
+              aria-label={isZh ? "返回画板列表" : "Back to boards"}
+              onClick={() => {
+                flushSave();
+                navigate("/");
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M19 12H5" />
+                <path d="m12 19-7-7 7-7" />
+              </svg>
+            </button>
+
+            <input
+              className="mobile-hdr-title"
+              value={title}
+              aria-label={isZh ? "画板名称" : "Board title"}
+              onChange={(e) => setTitle(e.target.value)}
+              onBlur={handleTitleBlur}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
+              disabled={readOnly}
+            />
+
+            <div className="mobile-hdr-actions">
+              {cloudSyncState.enabled && (
+                <button
+                  type="button"
+                  className={`topbar-btn icon-only mobile-hdr-btn cloud-topbar-btn is-${cloudSyncState.status}`}
+                  aria-label={isZh ? "E2EE 同步状态与设置" : "E2EE Sync status"}
+                  onClick={() => setCloudSyncOpen(true)}
+                >
+                  <svg width="15.5" height="15.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+                  </svg>
+                </button>
+              )}
+
+              {!readOnly && (
+                <button
+                  type="button"
+                  className={`topbar-btn icon-only mobile-hdr-btn ${nativeMd ? "is-active" : ""}`}
+                  aria-label={isZh ? "原生文字 Markdown 排版" : "Native Markdown"}
+                  aria-pressed={nativeMd}
+                  onClick={handleToggleNativeMd}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M4 17V7l4 4 4-4v10" />
+                    <path d="M18 7v10" />
+                    <path d="m15 14 3 3 3-3" />
+                  </svg>
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="topbar-btn icon-only mobile-hdr-btn"
+                aria-label={isZh ? "跨画板全文搜索" : "Global search"}
+                onClick={() => setGlobalSearchOpen(true)}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.5-3.5" />
+                </svg>
+              </button>
+
+              <div className="topbar-menu-wrap" ref={shareMenuRef}>
+                <button
+                  type="button"
+                  className={`topbar-btn icon-only mobile-hdr-btn ${shareMenuOpen ? "is-active" : ""}`}
+                  aria-label={isZh ? "分享与导出" : "Share & Export"}
+                  aria-expanded={shareMenuOpen}
+                  onClick={() => setShareMenuOpen((v) => !v)}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <circle cx="18" cy="5" r="3" />
+                    <circle cx="6" cy="12" r="3" />
+                    <circle cx="18" cy="19" r="3" />
+                    <path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98" />
+                  </svg>
+                </button>
+
+                {shareMenuOpen && (
+                  <div className="topbar-share-menu" role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="topbar-share-item"
+                      onClick={() => {
+                        setShareMenuOpen(false);
+                        setShareOpen(true);
+                      }}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                      </svg>
+                      <span>{isZh ? "加密只读分享链接" : "Encrypted share link"}</span>
+                    </button>
+                    {visibleSlideCount > 0 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="topbar-share-item"
+                        onClick={() => {
+                          setShareMenuOpen(false);
+                          handleStartPresentation(null);
+                        }}
+                      >
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M6 4l15 8-15 8V4z" />
+                        </svg>
+                        <span>
+                          {isZh
+                            ? `演示画框幻灯片 (${visibleSlideCount} 页)`
+                            : `Present slides (${visibleSlideCount})`}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="topbar-share-item"
+                      onClick={() => {
+                        setShareMenuOpen(false);
+                        setPdfExportOpen(true);
+                      }}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                        <path d="M14 2v6h6" />
+                        <path d="M12 18v-6M9 15l3 3 3-3" />
+                      </svg>
+                      <span>{isZh ? "导出为 PDF" : "Export as PDF"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="topbar-share-item"
+                      onClick={() => {
+                        setShareMenuOpen(false);
+                        handleExport();
+                      }}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <path d="m7 10 5 5 5-5" />
+                        <path d="M12 15V3" />
+                      </svg>
+                      <span>{isZh ? "导出 .excalidraw 文件" : "Export .excalidraw"}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </header>
+        )}
         {!readOnly && !presenting && (
           <NoteAnchorOverlay busRef={noteBorderBusRef} isDark={isDark} />
         )}
@@ -2342,8 +2564,13 @@ function BoardCanvas({ id }) {
           <div
             className={`note-anchor-bar ${isDark ? "is-dark" : ""}`}
             style={{
-              left: `${Math.max(16, noteAnchorState.left)}px`,
-              top: `${Math.max(70, noteAnchorState.top - (noteAnchorState.showBorder ? 48 : 40))}px`,
+              left: isMobileViewport
+                ? "8px"
+                : `${Math.max(16, noteAnchorState.left)}px`,
+              top: `${Math.max(
+                isMobileViewport ? 104 : 70,
+                noteAnchorState.top - (noteAnchorState.showBorder ? 48 : 40)
+              )}px`,
             }}
             onPointerDown={(e) => e.stopPropagation()}
           >
@@ -2409,7 +2636,8 @@ function BoardCanvas({ id }) {
         validateEmbeddable={validateEmbeddable}
         renderEmbeddable={renderEmbeddable}
         UIOptions={{ canvasActions: { toggleTheme: true } }}
-        renderTopRightUI={() => presenting ? null : (
+        renderTopRightUI={(excalidrawIsMobile) =>
+          presenting || excalidrawIsMobile || isMobileViewport ? null : (
           <div className="board-topbar-island">
             {!sidebarOpen && (
               <button

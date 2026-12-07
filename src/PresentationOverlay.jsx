@@ -44,7 +44,9 @@ export default function PresentationOverlay({
   const laserPointsRef = useRef([]);
   const laserDrawingRef = useRef(false);
   const laserRafRef = useRef(null);
-  const touchStartXRef = useRef(null);
+  const touchStartRef = useRef(null);
+  const hudVisibleRef = useRef(true);
+  hudVisibleRef.current = hudVisible;
 
   const safeIdx =
     visibleSlides.length > 0
@@ -403,21 +405,66 @@ export default function PresentationOverlay({
     laserDrawingRef.current = false;
   };
 
-  // Touch swipe navigation on mobile/tablet
-  const handleTouchStart = (e) => {
-    if (e.touches.length === 1) {
-      touchStartXRef.current = e.touches[0].clientX;
-    }
-  };
-  const handleTouchEnd = (e) => {
-    if (touchStartXRef.current === null || e.changedTouches.length !== 1) return;
-    const dx = e.changedTouches[0].clientX - touchStartXRef.current;
-    touchStartXRef.current = null;
-    if (Math.abs(dx) > 56) {
-      if (dx < 0) goNext();
-      else goPrev();
-    }
-  };
+  // Touch swipe navigation & tap-to-toggle HUD on mobile/tablet
+  // Attached on window because .present-layer uses pointer-events: none over the canvas
+  useEffect(() => {
+    const onTouchStart = (e) => {
+      if (laserOn || gridOpen || e.touches.length !== 1) {
+        touchStartRef.current = null;
+        return;
+      }
+      const target = e.target;
+      if (
+        target instanceof Element &&
+        target.closest(
+          ".present-hud, .present-drawer, .present-drawer-backdrop, .present-side-nav, .present-empty-card, button, a, input"
+        )
+      ) {
+        touchStartRef.current = null;
+        return;
+      }
+      touchStartRef.current = {
+        x: e.touches[0].clientX,
+        y: e.touches[0].clientY,
+        t: Date.now(),
+      };
+    };
+
+    const onTouchMove = (e) => {
+      if (e.touches.length > 1) {
+        touchStartRef.current = null;
+      }
+    };
+
+    const onTouchEnd = (e) => {
+      const start = touchStartRef.current;
+      touchStartRef.current = null;
+      if (!start || laserOn || gridOpen || e.changedTouches.length !== 1) return;
+      const dx = e.changedTouches[0].clientX - start.x;
+      const dy = e.changedTouches[0].clientY - start.y;
+      const dt = Date.now() - start.t;
+      if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.35 && dt < 900) {
+        if (dx < 0) goNext();
+        else goPrev();
+      } else if (Math.abs(dx) < 12 && Math.abs(dy) < 12 && dt < 320) {
+        if (hudVisibleRef.current) {
+          clearTimeout(hudTimerRef.current);
+          setHudVisible(false);
+        } else {
+          bumpHud();
+        }
+      }
+    };
+
+    window.addEventListener("touchstart", onTouchStart, { passive: true });
+    window.addEventListener("touchmove", onTouchMove, { passive: true });
+    window.addEventListener("touchend", onTouchEnd, { passive: true });
+    return () => {
+      window.removeEventListener("touchstart", onTouchStart);
+      window.removeEventListener("touchmove", onTouchMove);
+      window.removeEventListener("touchend", onTouchEnd);
+    };
+  }, [laserOn, gridOpen, goNext, goPrev, bumpHud]);
 
   const progressPct =
     visibleSlides.length > 1
@@ -425,11 +472,7 @@ export default function PresentationOverlay({
       : 100;
 
   return (
-    <div
-      className={`present-layer ${isDark ? "is-dark" : ""}`}
-      onTouchStart={handleTouchStart}
-      onTouchEnd={handleTouchEnd}
-    >
+    <div className={`present-layer ${isDark ? "is-dark" : ""}`}>
       {/* Spotlight Matte outside active Frame */}
       {matteOn && activeSlide && (
         <svg className="present-matte" aria-hidden="true">
