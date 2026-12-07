@@ -2236,28 +2236,30 @@ function BoardCanvas({ id }) {
               </button>
             )}
 
-            <button
-              type="button"
-              className="topbar-btn icon-only"
-              title={isZh ? "跨画板全文搜索 (⌘K / Ctrl+K)" : "Global full-text search (⌘K / Ctrl+K)"}
-              aria-label={isZh ? "跨画板全文搜索" : "Global full-text search"}
-              onClick={() => setGlobalSearchOpen(true)}
-            >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
+            {!sidebarOpen && (
+              <button
+                type="button"
+                className="topbar-btn icon-only"
+                title={isZh ? "跨画板全文搜索 (⌘K / Ctrl+K)" : "Global full-text search (⌘K / Ctrl+K)"}
+                aria-label={isZh ? "跨画板全文搜索" : "Global full-text search"}
+                onClick={() => setGlobalSearchOpen(true)}
               >
-                <circle cx="11" cy="11" r="7" />
-                <path d="m20 20-3.5-3.5" />
-              </svg>
-            </button>
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.5-3.5" />
+                </svg>
+              </button>
+            )}
 
             <button
               type="button"

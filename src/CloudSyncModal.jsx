@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   disableCloudSync,
   enableCloudSync,
@@ -24,6 +24,8 @@ export default function CloudSyncModal({
   syncState,
   isZh = true,
   dark = false,
+  webdavEnabled = false,
+  onDisableWebDAV,
   onOpenWebDAV,
   onSynced,
   onClose,
@@ -38,6 +40,13 @@ export default function CloudSyncModal({
   const [feedback, setFeedback] = useState(null);
   const [copiedId, setCopiedId] = useState("");
   const [showKey, setShowKey] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  const refreshServerInfo = useCallback(() => {
+    fetchCloudSyncServerInfo()
+      .then(setServerInfo)
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -48,10 +57,8 @@ export default function CloudSyncModal({
   }, [onClose]);
 
   useEffect(() => {
-    fetchCloudSyncServerInfo()
-      .then(setServerInfo)
-      .catch(() => setServerInfo(null));
-  }, []);
+    refreshServerInfo();
+  }, [refreshServerInfo]);
 
   useEffect(() => {
     let cancelled = false;
@@ -105,6 +112,7 @@ export default function CloudSyncModal({
     setFeedback(null);
     try {
       const res = await enableCloudSync(rawKey);
+      refreshServerInfo();
       const pulled = (res.result?.pulledEntities || 0) + (res.result?.pulledElements || 0);
       const pushed = (res.result?.pushedEntities || 0) + (res.result?.pushedElements || 0);
       setFeedback({
@@ -115,6 +123,7 @@ export default function CloudSyncModal({
       });
       await onSynced?.();
     } catch (err) {
+      refreshServerInfo();
       setFeedback({
         ok: false,
         code: err?.code || "",
@@ -131,6 +140,7 @@ export default function CloudSyncModal({
     setFeedback(null);
     try {
       const res = await syncCloudNow({ forceFull });
+      refreshServerInfo();
       const pulled = (res?.pulledEntities || 0) + (res?.pulledElements || 0);
       const pushed = (res?.pushedEntities || 0) + (res?.pushedElements || 0);
       setFeedback({
@@ -181,25 +191,87 @@ export default function CloudSyncModal({
         ? "is-busy"
         : "is-warn";
 
+  const storageLabel = serverInfo?.r2Enabled
+    ? isZh
+      ? "DO SQLite + R2 对象存储"
+      : "DO SQLite + R2"
+    : isZh
+      ? "DO SQLite（可选配 R2）"
+      : "DO SQLite (R2 optional)";
+
+  const gateLabel = !serverInfo
+    ? "…"
+    : serverInfo.gateLocked
+      ? isZh
+        ? "已锁定个人 Vault"
+        : "Locked to allowed vault"
+      : serverInfo.localDev
+        ? isZh
+          ? "本地开发模式"
+          : "Local dev"
+        : serverInfo.openMode
+          ? isZh
+            ? "开放模式"
+            : "Open mode"
+          : isZh
+            ? "待配置 SYNC_ALLOWED_VAULTS"
+            : "Needs SYNC_ALLOWED_VAULTS";
+
   return (
     <div
       className={`modal-backdrop ${dark ? "theme-dark" : ""}`}
       role="dialog"
       aria-modal="true"
-      aria-label={isZh ? "端到端加密云同步" : "E2EE Cloud Sync"}
+      aria-label={isZh ? "个人云同步" : "Personal Cloud Sync"}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div className="island modal-card cloud-sync-modal">
         <div className="modal-head">
-          <div>
-            <h3>{isZh ? "个人云同步（零账号 · 端到端加密）" : "Personal Cloud Sync (Zero-Account E2EE)"}</h3>
-            <p className="modal-sub">
-              {isZh
-                ? "基于 Cloudflare Durable Object + R2：元素级增量实时同步、图片/PDF 内容去重，零明文落云"
-                : "Cloudflare Durable Object + R2: real-time element deltas, deduplicated assets, zero-knowledge E2EE"}
-            </p>
+          <div className="cloud-head-title-row">
+            <h3>{isZh ? "个人云同步" : "Personal Cloud Sync"}</h3>
+            <span className="cloud-info-hover" tabIndex={0}>
+              <span className="cloud-e2e-chip">
+                <svg
+                  width="11"
+                  height="11"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="3" y="11" width="18" height="11" rx="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+                <span>
+                  {serverInfo?.r2Enabled ? "E2EE · R2" : "E2EE"}
+                </span>
+              </span>
+              <div className="cloud-hover-popover" role="tooltip">
+                <div className="cloud-hover-title">
+                  {isZh ? "零账号 · 端到端加密" : "Zero-Account E2EE"}
+                </div>
+                <div className="cloud-hover-kv">
+                  <span>{isZh ? "存储后端" : "Storage"}</span>
+                  <strong>{storageLabel}</strong>
+                </div>
+                <div className="cloud-hover-kv">
+                  <span>{isZh ? "访问门禁" : "Access gate"}</span>
+                  <strong className={serverInfo?.gateLocked ? "is-ok" : ""}>
+                    {gateLabel}
+                  </strong>
+                </div>
+                <p className="cloud-hover-note">
+                  {isZh
+                    ? "AES-256-GCM 密钥以不可导出 CryptoKey 存于本机 IndexedDB，元素增量实时推送、图片/PDF 内容去重，服务器仅存密文。"
+                    : "AES-256-GCM key stays non-extractable in IndexedDB. Elements sync incrementally and assets deduplicate; server stores ciphertext only."}
+                </p>
+              </div>
+            </span>
           </div>
           <button
             className="tile-icon-btn"
@@ -213,45 +285,37 @@ export default function CloudSyncModal({
           </button>
         </div>
 
-        {/* Server backend capability pills */}
-        {serverInfo && (
-          <div className="sync-caps-row">
-            <span className={`sync-cap-pill ${serverInfo.r2Enabled ? "is-accent" : ""}`}>
-              {serverInfo.r2Enabled
-                ? isZh
-                  ? "存储：DO SQLite + R2 对象存储"
-                  : "Storage: DO SQLite + R2"
-                : isZh
-                  ? "存储：DO SQLite（已就绪，可选配 R2）"
-                  : "Storage: DO SQLite (R2 optional)"}
-            </span>
-            <span className={`sync-cap-pill ${serverInfo.gateLocked ? "is-ok" : ""}`}>
-              {serverInfo.gateLocked
-                ? isZh
-                  ? "门禁：已锁定个人 Vault"
-                  : "Gate: Locked to allowed vault"
-                : serverInfo.localDev
-                  ? isZh
-                    ? "门禁：本地开发模式"
-                    : "Gate: Local dev"
-                  : serverInfo.openMode
-                    ? isZh
-                      ? "门禁：开放模式"
-                      : "Gate: Open mode"
-                    : isZh
-                      ? "门禁：待配置 SYNC_ALLOWED_VAULTS"
-                      : "Gate: Needs SYNC_ALLOWED_VAULTS"}
-            </span>
-          </div>
-        )}
-
         {syncState.enabled ? (
           <div className="cloud-sync-active">
-            <div className="agent-switch-bar">
-              <div className="agent-status-row">
-                <span className={`agent-dot ${statusDotClass}`} />
-                <span className="agent-status-text">{statusLabel}</span>
+            <div className="cloud-status-card">
+              <div className="cloud-status-left">
+                <div className="agent-status-row">
+                  <span className={`agent-dot ${statusDotClass}`} />
+                  <span className="agent-status-text">{statusLabel}</span>
+                </div>
+                <div className="cloud-meta-hover" tabIndex={0}>
+                  <span className="cloud-status-sub">
+                    {syncState.lastSyncAt
+                      ? `${formatTime(syncState.lastSyncAt)} · #${syncState.lastSeq || 0}`
+                      : `seq #${syncState.lastSeq || 0}`}
+                  </span>
+                  <div className="cloud-hover-popover is-compact" role="tooltip">
+                    <div className="cloud-hover-kv">
+                      <span>Vault ID</span>
+                      <code>{syncState.vaultId}</code>
+                    </div>
+                    <div className="cloud-hover-kv">
+                      <span>{isZh ? "同步游标" : "Cursor"}</span>
+                      <code>seq #{syncState.lastSeq || 0}</code>
+                    </div>
+                    <div className="cloud-hover-kv">
+                      <span>{isZh ? "最近同步" : "Last sync"}</span>
+                      <span>{formatTime(syncState.lastSyncAt)}</span>
+                    </div>
+                  </div>
+                </div>
               </div>
+
               <div className="cloud-sync-inline-actions">
                 <button
                   type="button"
@@ -268,63 +332,80 @@ export default function CloudSyncModal({
                   title={isZh ? "重新核对并上传全部本地画板" : "Reconcile and re-verify all local boards"}
                   onClick={() => handleManualSync(true)}
                 >
-                  {isZh ? "全量校验" : "Full check"}
+                  {isZh ? "校验" : "Verify"}
                 </button>
               </div>
             </div>
 
-            <div className="cloud-sync-stats">
-              <div className="cloud-stat-item">
-                <span className="cloud-stat-label">Vault ID</span>
-                <code className="cloud-stat-val">{syncState.vaultId.slice(0, 12)}…</code>
-              </div>
-              <div className="cloud-stat-item">
-                <span className="cloud-stat-label">{isZh ? "同步游标" : "Cursor"}</span>
-                <code className="cloud-stat-val">seq #{syncState.lastSeq || 0}</code>
-              </div>
-              <div className="cloud-stat-item">
-                <span className="cloud-stat-label">{isZh ? "最近同步" : "Last sync"}</span>
-                <span className="cloud-stat-val">{formatTime(syncState.lastSyncAt)}</span>
-              </div>
-            </div>
-
-            {syncState.allowedVaultEntry && (
-              <div className="share-ttl-section">
-                <span className="share-field-label">
+            {webdavEnabled && onDisableWebDAV && (
+              <div className="cloud-dav-hint">
+                <span>
                   {isZh
-                    ? "Cloudflare 门禁变量 SYNC_ALLOWED_VAULTS（仅含哈希，不含解密密钥）"
-                    : "Cloudflare env SYNC_ALLOWED_VAULTS (hash only, contains no decryption key)"}
+                    ? "旧版 WebDAV 仍在后台启用，数据已上云后可关闭。"
+                    : "Legacy WebDAV is still enabled in the background."}
                 </span>
-                <div className="share-result">
-                  <input
-                    className="share-url-input"
-                    type="text"
-                    readOnly
-                    value={syncState.allowedVaultEntry}
-                    onFocus={(e) => e.target.select()}
-                  />
-                  <button
-                    type="button"
-                    className="tool-btn outline"
-                    onClick={() => copyText("allowed-active", syncState.allowedVaultEntry)}
-                  >
-                    {copiedId === "allowed-active"
-                      ? isZh
-                        ? "已复制"
-                        : "Copied"
-                      : isZh
-                        ? "复制"
-                        : "Copy"}
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className="agent-link-btn"
+                  onClick={onDisableWebDAV}
+                >
+                  {isZh ? "停用 WebDAV" : "Disable WebDAV"}
+                </button>
               </div>
             )}
 
-            <p className="share-e2e-note">
-              {isZh
-                ? "安全说明：AES-256 加密密钥以不可导出 CryptoKey 存于本机 IndexedDB，Sync Key 未明文留存于本地。配对新设备时，请输入你事先保存在密码管理器中的 Sync Key。"
-                : "Security: Your AES-256 key is stored as a non-extractable CryptoKey in IndexedDB. To pair another device, paste the Sync Key saved in your password manager."}
-            </p>
+            <div className="cloud-advanced-wrap">
+              <button
+                type="button"
+                className="cloud-advanced-toggle"
+                aria-expanded={advancedOpen}
+                onClick={() => setAdvancedOpen((v) => !v)}
+              >
+                <span>{advancedOpen ? "▾" : "▸"}</span>
+                <span>{isZh ? "门禁变量与高级详情" : "Vault gate & advanced details"}</span>
+              </button>
+
+              {advancedOpen && (
+                <div className="cloud-advanced-panel">
+                  {syncState.allowedVaultEntry && (
+                    <div className="share-ttl-section">
+                      <span className="share-field-label">
+                        {isZh
+                          ? "SYNC_ALLOWED_VAULTS（仅含哈希，不含解密密钥）"
+                          : "SYNC_ALLOWED_VAULTS (hash only, no decryption key)"}
+                      </span>
+                      <div className="share-result">
+                        <input
+                          className="share-url-input"
+                          type="text"
+                          readOnly
+                          value={syncState.allowedVaultEntry}
+                          onFocus={(e) => e.target.select()}
+                        />
+                        <button
+                          type="button"
+                          className="tool-btn outline"
+                          onClick={() => copyText("allowed-active", syncState.allowedVaultEntry)}
+                        >
+                          {copiedId === "allowed-active"
+                            ? isZh
+                              ? "已复制"
+                              : "Copied"
+                            : isZh
+                              ? "复制"
+                              : "Copy"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  <p className="share-e2e-note">
+                    {isZh
+                      ? "配对新设备时，请输入你事先保存在密码管理器中的 Sync Key（本机不存明文密钥）。"
+                      : "To pair another device, enter the Sync Key saved in your password manager (never stored in plaintext locally)."}
+                  </p>
+                </div>
+              )}
+            </div>
           </div>
         ) : (
           <div className="cloud-sync-setup">
@@ -357,8 +438,8 @@ export default function CloudSyncModal({
                   <div className="agent-field-head">
                     <span className="share-field-label">
                       {isZh
-                        ? "步骤 1：保存你的 256-bit Sync Key（务必存入 1Password / 钥匙串）"
-                        : "Step 1: Save your 256-bit Sync Key (store safely in a password manager)"}
+                        ? "步骤 1：保存你的 256-bit Sync Key（务必存入密码管理器）"
+                        : "Step 1: Save your 256-bit Sync Key in a password manager"}
                     </span>
                     <button
                       type="button"
@@ -399,8 +480,8 @@ export default function CloudSyncModal({
                   <div className="share-ttl-section">
                     <span className="share-field-label">
                       {isZh
-                        ? "步骤 2（公网部署必做）：在 Cloudflare Worker 环境变量添加 SYNC_ALLOWED_VAULTS"
-                        : "Step 2 (Production): Add SYNC_ALLOWED_VAULTS to Cloudflare Worker env"}
+                        ? "步骤 2（公网部署）：配置 Cloudflare 环境变量 SYNC_ALLOWED_VAULTS"
+                        : "Step 2 (Production): Set SYNC_ALLOWED_VAULTS in Cloudflare"}
                     </span>
                     <div className="share-result">
                       <input
@@ -424,11 +505,6 @@ export default function CloudSyncModal({
                             : "Copy value"}
                       </button>
                     </div>
-                    <p className="sync-step-hint">
-                      {isZh
-                        ? "此变量仅含 Vault ID 与 Auth 哈希，不包含解密密钥，可防路人占用你的 Cloudflare 额度。"
-                        : "Contains only your Vault ID and Auth Hash (never your encryption key) to block unauthorized writes."}
-                    </p>
                   </div>
                 )}
 
@@ -504,8 +580,8 @@ export default function CloudSyncModal({
                 <div className="sync-gate-help">
                   <span>
                     {isZh
-                      ? "请到 Cloudflare Dashboard → Workers → excalidraw-multi → Settings → Variables & Secrets 添加环境变量名 SYNC_ALLOWED_VAULTS，值填上面复制的内容，保存后点击重试即可。"
-                      : "Add env variable SYNC_ALLOWED_VAULTS with the copied value in Cloudflare Dashboard → Workers → Settings → Variables & Secrets, then retry."}
+                      ? "请到 Cloudflare Worker 的 Settings → Variables & Secrets（立即生效）或 Build → Variables（需重新部署）添加 SYNC_ALLOWED_VAULTS 后重试。"
+                      : "Add SYNC_ALLOWED_VAULTS in Cloudflare Worker Settings → Variables & Secrets (instant) or Build → Variables (redeploy required), then retry."}
                   </span>
                 </div>
               )}

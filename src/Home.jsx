@@ -1594,151 +1594,190 @@ export default function Home() {
               </svg>
             </button>
 
-            {/* Primary E2EE Cloud Sync button */}
-            {cloudSyncState.enabled ? (
-              <>
-                <button
-                  className={`tool-btn sync-btn ${
-                    cloudSyncState.status === "syncing"
-                      ? "syncing"
-                      : cloudSyncState.status === "error"
-                        ? "error"
-                        : "ok"
-                  }`}
-                  type="button"
-                  disabled={cloudSyncState.status === "syncing"}
-                  title={
-                    cloudSyncState.error ||
-                    (cloudSyncState.lastSyncAt
-                      ? `${isZh ? "云同步已连接 · 最近同步" : "Cloud Sync live · Last synced"} ${formatShortDate(cloudSyncState.lastSyncAt)}`
-                      : isZh
-                        ? "立即同步云端"
-                        : "Sync cloud now")
-                  }
-                  onClick={() => syncCloudNow().then(() => refresh()).catch(() => {})}
-                >
-                  <span
-                    className={`agent-btn-dot ${
-                      cloudSyncState.status === "live"
-                        ? "is-ok"
-                        : cloudSyncState.status === "syncing" || cloudSyncState.status === "connecting"
-                          ? "is-busy"
-                          : "is-warn"
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <span className="tool-label">
-                    {cloudSyncState.status === "syncing"
-                      ? isZh
-                        ? "同步中"
-                        : "Syncing"
-                      : isZh
-                        ? "云同步"
-                        : "Synced"}
-                  </span>
-                </button>
-                <button
-                  className="tool-btn icon-only"
-                  type="button"
-                  title={isZh ? "个人云同步设置 (E2EE)" : "Personal Cloud Sync settings"}
-                  aria-label={isZh ? "个人云同步设置" : "Cloud sync settings"}
-                  onClick={() => setCloudModalOpen(true)}
-                >
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
-                  </svg>
-                </button>
-              </>
-            ) : (
-              <button
-                className="tool-btn"
-                type="button"
-                title={isZh ? "开启零账号端到端加密云同步" : "Enable zero-account E2EE Cloud Sync"}
-                onClick={() => setCloudModalOpen(true)}
-              >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
-                </svg>
-                <span className="tool-label">{isZh ? "云同步" : "Cloud Sync"}</span>
-              </button>
-            )}
+            {/* Unified Sync Entry (Cloud Sync + WebDAV collapsed into 1 button with hover card) */}
+            {(() => {
+              const cloudOn = cloudSyncState.enabled;
+              const davOn = Boolean(davConfig.enabled);
+              const isCloudSyncing =
+                cloudOn &&
+                (cloudSyncState.status === "syncing" ||
+                  cloudSyncState.status === "connecting");
+              const isDavSyncing = !cloudOn && davOn && syncState === "syncing";
+              const syncBtnClass = cloudOn
+                ? cloudSyncState.status === "syncing"
+                  ? "syncing"
+                  : cloudSyncState.status === "error"
+                    ? "error"
+                    : "ok"
+                : davOn
+                  ? syncState
+                  : "";
+              const dotClass = cloudOn
+                ? cloudSyncState.status === "live"
+                  ? "is-ok"
+                  : isCloudSyncing
+                    ? "is-busy"
+                    : "is-warn"
+                : davOn
+                  ? syncState === "error"
+                    ? "is-warn"
+                    : syncState === "syncing"
+                      ? "is-busy"
+                      : "is-ok"
+                  : "";
+              const mainLabel = cloudOn
+                ? cloudSyncState.status === "syncing"
+                  ? isZh
+                    ? "同步中"
+                    : "Syncing"
+                  : isZh
+                    ? "云同步"
+                    : "Synced"
+                : davOn
+                  ? isDavSyncing
+                    ? "DAV…"
+                    : "WebDAV"
+                  : isZh
+                    ? "云同步"
+                    : "Sync";
 
-            {/* Keep legacy WebDAV quick sync button when WebDAV is explicitly enabled */}
-            {davConfig.enabled && (
-              <>
-                <button
-                  className={`tool-btn sync-btn ${syncState}`}
-                  type="button"
-                  disabled={syncState === "syncing"}
-                  title={
-                    syncMsg ||
-                    (lastSyncAt
-                      ? `WebDAV last synced ${formatShortDate(lastSyncAt)}`
-                      : "Sync with WebDAV")
-                  }
-                  onClick={() => runManualSync()}
-                >
-                  <svg
-                    className={syncState === "syncing" ? "spin" : ""}
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.9"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
+              return (
+                <div className="home-sync-wrap">
+                  <button
+                    className={`tool-btn sync-btn ${syncBtnClass}`}
+                    type="button"
+                    aria-label={isZh ? "同步设置与状态" : "Sync settings & status"}
+                    onClick={() => {
+                      if (!cloudOn && davOn) setDavModalOpen(true);
+                      else setCloudModalOpen(true);
+                    }}
                   >
-                    <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                    <path d="M3 3v5h5" />
-                    <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-                    <path d="M16 16h5v5" />
-                  </svg>
-                  <span className="tool-label">
-                    {syncState === "syncing" ? "DAV…" : "WebDAV"}
-                  </span>
-                </button>
-                <button
-                  className="tool-btn icon-only"
-                  type="button"
-                  title="WebDAV settings"
-                  aria-label="WebDAV settings"
-                  onClick={() => setDavModalOpen(true)}
-                >
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <circle cx="12" cy="12" r="3" />
-                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
-                  </svg>
-                </button>
-              </>
-            )}
+                    <span className="home-sync-icon-wrap" aria-hidden="true">
+                      <svg
+                        width="15"
+                        height="15"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.85"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+                      </svg>
+                      {dotClass && (
+                        <span className={`home-sync-badge-dot ${dotClass}`} />
+                      )}
+                    </span>
+                    <span className="tool-label">{mainLabel}</span>
+                  </button>
+
+                  <div className="home-sync-popover">
+                    {cloudOn ? (
+                      <div className="home-sync-pop-section">
+                        <div className="home-sync-pop-head">
+                          <span className="home-sync-pop-status">
+                            <span className={`agent-btn-dot ${dotClass}`} />
+                            <strong>
+                              {cloudSyncState.status === "live"
+                                ? isZh
+                                  ? "云同步已连接"
+                                  : "Cloud Sync live"
+                                : cloudSyncState.status === "syncing"
+                                  ? isZh
+                                    ? "正在增量同步…"
+                                    : "Syncing…"
+                                  : cloudSyncState.status === "offline"
+                                    ? isZh
+                                      ? "离线（联网自动续传）"
+                                      : "Offline"
+                                    : cloudSyncState.status === "error"
+                                      ? isZh
+                                        ? "云同步异常"
+                                        : "Sync error"
+                                      : isZh
+                                        ? "连接中…"
+                                        : "Connecting…"}
+                            </strong>
+                          </span>
+                          <button
+                            type="button"
+                            className="home-sync-pop-link"
+                            disabled={cloudSyncState.status === "syncing"}
+                            onClick={() =>
+                              syncCloudNow()
+                                .then(() => refresh())
+                                .catch(() => {})
+                            }
+                          >
+                            {isZh ? "立即同步" : "Sync"}
+                          </button>
+                        </div>
+                        <div className="home-sync-pop-meta">
+                          {cloudSyncState.lastSyncAt
+                            ? `${formatShortDate(cloudSyncState.lastSyncAt)} · #${cloudSyncState.lastSeq || 0}`
+                            : `seq #${cloudSyncState.lastSeq || 0}`}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="home-sync-pop-section">
+                        <div className="home-sync-pop-head">
+                          <strong>{isZh ? "个人云同步 (E2EE)" : "Cloud Sync (E2EE)"}</strong>
+                          <button
+                            type="button"
+                            className="home-sync-pop-link"
+                            onClick={() => setCloudModalOpen(true)}
+                          >
+                            {isZh ? "开启" : "Enable"}
+                          </button>
+                        </div>
+                        <div className="home-sync-pop-meta">
+                          {isZh
+                            ? "点击配置零账号端到端加密实时同步"
+                            : "Zero-account E2EE real-time sync"}
+                        </div>
+                      </div>
+                    )}
+
+                    {davOn && (
+                      <div className="home-sync-pop-section is-secondary">
+                        <div className="home-sync-pop-head">
+                          <span className="home-sync-pop-status">
+                            <span>WebDAV</span>
+                            <span className="home-sync-pop-dim">
+                              {syncState === "syncing"
+                                ? isZh
+                                  ? "同步中…"
+                                  : "Syncing…"
+                                : lastSyncAt
+                                  ? formatShortDate(lastSyncAt)
+                                  : ""}
+                            </span>
+                          </span>
+                          <div className="home-sync-pop-btns">
+                            <button
+                              type="button"
+                              className="home-sync-pop-link"
+                              disabled={syncState === "syncing"}
+                              onClick={() => runManualSync()}
+                            >
+                              {isZh ? "同步" : "Sync"}
+                            </button>
+                            <button
+                              type="button"
+                              className="home-sync-pop-link"
+                              onClick={() => setDavModalOpen(true)}
+                            >
+                              {isZh ? "设置" : "Config"}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             <button
               className="tool-btn icon-only"
@@ -3059,6 +3098,13 @@ export default function Home() {
           syncState={cloudSyncState}
           isZh={isZh}
           dark={dark}
+          webdavEnabled={davConfig.enabled}
+          onDisableWebDAV={() => {
+            const saved = saveWebDAVConfig({ ...davConfig, enabled: false });
+            setDavConfig(saved);
+            setSyncState("idle");
+            setSyncMsg("");
+          }}
           onOpenWebDAV={() => setDavModalOpen(true)}
           onSynced={refresh}
           onClose={() => setCloudModalOpen(false)}
