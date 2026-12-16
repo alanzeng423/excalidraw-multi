@@ -2497,6 +2497,39 @@ body.is-marquee-selecting * {
   pointer-events: auto !important;
 }
 
+/* iPadOS Safari clips the fixed-position docked panel to Excalidraw's
+   overflow:hidden root (which starts right of the sidebar), so the panel is
+   hit-testable but never painted. Let it escape while docked. */
+.board.has-sidebar-open[data-sidebar-tab="props"] .excalidraw.excalidraw-container {
+  overflow: visible !important;
+}
+
+/* Same docking for Excalidraw's compact-layout style menu (editor < 730px wide,
+   e.g. iPad portrait with the sidebar open) */
+.board.has-sidebar-open[data-sidebar-tab="props"]:not(.is-mobile) .excalidraw .App-mobile-menu {
+  position: fixed !important;
+  left: 0 !important;
+  top: 86px !important;
+  bottom: 0 !important;
+  width: 251px !important;
+  max-height: calc(100vh - 86px) !important;
+  height: calc(100vh - 86px) !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+  background: #ffffff !important;
+  padding: 12px 14px 20px !important;
+  overflow-y: auto !important;
+  box-sizing: border-box;
+  z-index: 35 !important;
+  pointer-events: auto !important;
+}
+
+.board.has-sidebar-open[data-sidebar-tab="props"]:not(.is-mobile) .excalidraw.theme--dark .App-mobile-menu {
+  background: #232329 !important;
+}
+
 .board.has-sidebar-open[data-sidebar-tab="props"] .bsb-props-body {
   pointer-events: none;
 }

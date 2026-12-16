@@ -2007,7 +2007,10 @@ function BoardCanvas({ id }) {
   // Track whether Excalidraw's native left properties panel is currently mounted
   useEffect(() => {
     const check = () => {
-      const has = Boolean(document.querySelector(".App-menu__left .panelColumn"));
+      const has = Boolean(
+        document.querySelector(".App-menu__left .panelColumn") ||
+          document.querySelector(".App-mobile-menu .panelColumn")
+      );
       setHasPropsPanel((prev) => (prev === has ? prev : has));
     };
     check();
@@ -2015,6 +2018,61 @@ function BoardCanvas({ id }) {
     obs.observe(document.body, { childList: true, subtree: true });
     return () => obs.disconnect();
   }, []);
+
+  // Excalidraw only auto-enables pen mode when an Apple Pencil touches its
+  // canvas or toolbar. Detect the pencil anywhere on the page (sidebar, our
+  // topbar, note bar…) so palm/finger touches stop drawing right away.
+  useEffect(() => {
+    if (!api) return;
+    const onPointerDown = (e) => {
+      if (e.pointerType !== "pen") return;
+      const st = api.getAppState();
+      if (st.penDetected) return;
+      api.updateScene({ appState: { penMode: true, penDetected: true } });
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+  }, [api]);
+
+  // Excalidraw switches to its compact (mobile) layout whenever the editor
+  // container is narrower than 730px — e.g. an iPad in portrait with the
+  // 252px sidebar open. In that layout there is no left properties panel; the
+  // style controls live behind the bottom-bar palette button (openMenu
+  // "shape"). While the docked 属性 tab is open, auto-open that menu whenever
+  // the active tool or selection changes so it can be docked into the sidebar.
+  useEffect(() => {
+    if (!api || !sidebarOpen || sidebarTab !== "props" || isMobileViewport) return;
+    let lastKey = null;
+    let raf = 0;
+    const sync = (appState) => {
+      if (!appState || appState.viewModeEnabled) return;
+      const sel = appState.selectedElementIds || {};
+      const selIds = Object.keys(sel).filter((k) => sel[k]);
+      const toolType = appState.activeTool?.type;
+      const key = `${toolType}|${appState.editingTextElement?.id || ""}|${selIds.sort().join(",")}`;
+      if (key === lastKey) return;
+      lastKey = key;
+      if (!document.querySelector(".board .excalidraw .App-bottom-bar")) return;
+      const wantsStyles =
+        toolType !== "custom" &&
+        (Boolean(appState.editingTextElement) ||
+          selIds.length > 0 ||
+          !["selection", "eraser", "hand", "laser"].includes(toolType));
+      if (!wantsStyles || appState.openMenu === "shape") return;
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        if (api.getAppState().openMenu !== "shape") {
+          api.updateScene({ appState: { openMenu: "shape" } });
+        }
+      });
+    };
+    sync(api.getAppState());
+    const unsubscribe = api.onChange((_els, appState) => sync(appState));
+    return () => {
+      cancelAnimationFrame(raf);
+      unsubscribe?.();
+    };
+  }, [api, sidebarOpen, sidebarTab, isMobileViewport]);
 
   const handleToggleNotePin = useCallback(() => {
     if (!api || readOnlyRef.current) return;
