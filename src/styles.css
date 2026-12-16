@@ -8348,3 +8348,326 @@ body.is-marquee-selecting * {
     padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   }
 }
+
+/* ===== Pen box (GoodNotes-style pen presets) & iPad writing mode ===== */
+.pen-box {
+  position: absolute;
+  top: 70px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  pointer-events: none;
+  font-family: var(--font-ui);
+}
+
+.pen-box.is-hidden {
+  display: none;
+}
+
+.pen-box-bar {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  background: var(--island-bg);
+  border: 1px solid var(--island-border);
+  border-radius: 10px;
+  box-shadow: var(--island-shadow);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.pen-box-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.pen-box-btn {
+  flex: 0 0 auto;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 36px;
+  height: 36px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #1b1b1f;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.pen-box-btn:hover {
+  background: #f1f0ff;
+}
+
+.pen-box-btn.active {
+  background: #e0dfff;
+  color: #4a47b1;
+}
+
+.pen-chip {
+  flex-direction: column;
+  gap: 2px;
+  padding: 3px 6px 4px;
+}
+
+.pen-chip-dot {
+  display: block;
+  width: 18px;
+  border-radius: 4px;
+}
+
+.pen-box-writing-label {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.pen-box-writing.active {
+  background: #6965db;
+  color: #ffffff;
+}
+
+.pen-box-writing.active:hover {
+  background: #5753c9;
+}
+
+.pen-box-add {
+  color: #6b6b7b;
+}
+
+.pen-box-sep {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 22px;
+  margin: 0 4px;
+  background: var(--island-border);
+}
+
+.pen-editor {
+  pointer-events: auto;
+  width: 280px;
+  padding: 12px;
+  background: var(--island-bg);
+  border: 1px solid var(--island-border);
+  border-radius: 12px;
+  box-shadow: var(--island-shadow);
+  color: #1b1b1f;
+  font-size: 13px;
+}
+
+.pen-editor-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pen-editor-name {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--island-border);
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.pen-editor-kinds {
+  display: flex;
+  gap: 2px;
+}
+
+.pen-editor-kind {
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.pen-editor-kind.active {
+  background: #e0dfff;
+  color: #4a47b1;
+}
+
+.pen-editor-preview {
+  display: block;
+  width: 100%;
+  height: 44px;
+  margin: 8px 0 4px;
+  border-radius: 8px;
+  background: #fafafc;
+}
+
+.pen-editor-label {
+  display: flex;
+  justify-content: space-between;
+  margin: 10px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #5b5b6b;
+}
+
+.pen-editor-label span {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.pen-editor-swatches {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+}
+
+.pen-swatch {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: 7px;
+  padding: 0;
+  cursor: pointer;
+}
+
+.pen-swatch.active {
+  box-shadow: 0 0 0 2px var(--island-bg), 0 0 0 4px #6965db;
+}
+
+.pen-swatch-custom {
+  overflow: hidden;
+  background: conic-gradient(#e03131, #f08c00, #ffd43b, #2f9e44, #1971c2, #b197fc, #e03131);
+}
+
+.pen-swatch-custom input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.pen-editor-range {
+  width: 100%;
+  accent-color: #6965db;
+}
+
+.pen-editor-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.pen-editor-actions button {
+  flex: 1;
+  height: 32px;
+  border: 1px solid var(--island-border);
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.pen-editor-actions button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.pen-editor-actions button.danger {
+  color: #e03131;
+}
+
+.pen-editor-actions button.primary {
+  border-color: #6965db;
+  background: #6965db;
+  color: #ffffff;
+}
+
+.pen-box.is-dark {
+  --island-bg: #232329;
+  --island-border: #32323c;
+  --island-shadow: 0px 0px 0.93px rgba(0, 0, 0, 0.45), 0px 0px 4px rgba(0, 0, 0, 0.32),
+    0px 8px 18px rgba(0, 0, 0, 0.36);
+}
+
+.pen-box.is-dark .pen-box-btn,
+.pen-box.is-dark .pen-editor {
+  color: #e3e3e8;
+}
+
+.pen-box.is-dark .pen-swatch {
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.pen-box.is-dark .pen-box-btn:hover {
+  background: #2e2d39;
+}
+
+.pen-box.is-dark .pen-box-btn.active,
+.pen-box.is-dark .pen-editor-kind.active {
+  background: #403e6a;
+  color: #e0dfff;
+}
+
+.pen-box.is-dark .pen-box-writing.active {
+  background: #6965db;
+  color: #ffffff;
+}
+
+.pen-box.is-dark .pen-editor-preview {
+  background: #1f1f24;
+}
+
+.pen-box.is-dark .pen-editor-label {
+  color: #a8a8b8;
+}
+
+/* Excalidraw's "click and drag" hint is redundant while the pen box is shown */
+.board-canvas-stage:has(.pen-box:not(.is-hidden)) .excalidraw .HintViewer {
+  display: none;
+}
+
+/* Bigger hit targets for fingers / Pencil */
+@media (pointer: coarse) {
+  .pen-box-btn {
+    min-width: 42px;
+    height: 42px;
+  }
+}
+
+/* Writing mode: no text selection / callouts while writing */
+.board.is-writing .board-canvas-stage {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Excalidraw renders the dark theme through an invert filter; show pen
+   colors the way strokes will actually look on the dark canvas. */
+.pen-box.is-dark .pen-chip-dot,
+.pen-box.is-dark .pen-ink,
+.pen-box.is-dark .pen-editor-preview path,
+.pen-box.is-dark .pen-swatch:not(.pen-swatch-custom) {
+  filter: invert(93%) hue-rotate(180deg);
+}

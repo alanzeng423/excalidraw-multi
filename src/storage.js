@@ -2,6 +2,7 @@ import { createStore, del, delMany, get, getMany, keys, set } from "idb-keyval";
 import { findBoardByRef, isSlugTaken, normalizeBoardSlug } from "./slugCore";
 import { isBoardVisibleInScope } from "./selectionCore";
 import { extractBoardSearchDoc } from "./searchCore";
+import { DEVICE_APP_STATE_KEYS } from "./penCore";
 import {
   DEFAULT_MAX_AUTO_SNAPSHOTS,
   DEFAULT_TRASH_RETENTION_MS,
@@ -1216,6 +1217,8 @@ function notify(type, id) {
 
 const TRANSIENT_APP_STATE_KEYS = [
   "collaborators",
+  // Per-device (Apple Pencil present?) — kept in localStorage, never synced.
+  ...DEVICE_APP_STATE_KEYS,
   "openDialog",
   "openMenu",
   "openPopup",

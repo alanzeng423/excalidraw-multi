@@ -107,6 +107,13 @@ import { extractBoardSearchDoc } from "./searchCore";
 import PresentationOverlay from "./PresentationOverlay";
 import PdfExportModal from "./PdfExportModal";
 import GlobalSearchModal from "./GlobalSearchModal";
+import PenBox from "./PenBox";
+import { loadDevicePenMode, loadWritingMode, saveWritingMode } from "./penCore";
+import {
+  useDevicePenModePersistence,
+  useWritingModeGestures,
+  useWritingModeSync,
+} from "./useWritingMode";
 
 const LANG_KEY = "excalidraw-multi:lang";
 const SIDEBAR_OPEN_KEY = "excalidraw-multi:board-sidebar-open";
@@ -220,6 +227,15 @@ function BoardCanvas({ id }) {
   const [sidebarOpen, setSidebarOpen] = useState(getInitialSidebarOpen);
   const [sidebarTab, setSidebarTab] = useState(getInitialSidebarTab);
   const [isMobileViewport, setIsMobileViewport] = useState(getIsMobileViewport);
+  const [writingMode, setWritingModeState] = useState(loadWritingMode);
+  const setWritingMode = useCallback((next) => {
+    setWritingModeState((prev) => {
+      const value = typeof next === "function" ? next(prev) : next;
+      saveWritingMode(value);
+      return value;
+    });
+  }, []);
+  const disableWritingMode = useCallback(() => setWritingMode(false), [setWritingMode]);
   const [isDark, setIsDark] = useState(false);
 
   useEffect(() => {
@@ -524,6 +540,8 @@ function BoardCanvas({ id }) {
             currentItemFontFamily:
               scene?.appState?.currentItemFontFamily ?? defaultLatin,
             objectsSnapModeEnabled: getSmartGuidesEnabled(),
+            // Pen mode belongs to the device, not the (synced) board.
+            ...loadDevicePenMode(),
             ...(seededNote ? { scrollX: 0, scrollY: 0 } : {}),
             collaborators: new Map(),
           },
@@ -2019,6 +2037,11 @@ function BoardCanvas({ id }) {
     return () => obs.disconnect();
   }, []);
 
+  const writingActive = writingMode && !readOnly && !presenting;
+  useDevicePenModePersistence(api);
+  useWritingModeSync(api, writingActive, disableWritingMode);
+  useWritingModeGestures(api, writingActive);
+
   // Excalidraw only auto-enables pen mode when an Apple Pencil touches its
   // canvas or toolbar. Detect the pencil anywhere on the page (sidebar, our
   // topbar, note bar…) so palm/finger touches stop drawing right away.
@@ -2400,7 +2423,9 @@ function BoardCanvas({ id }) {
     <div
       className={`board ${sidebarOpen && !presenting ? "has-sidebar-open" : ""} ${
         isMobileViewport ? "is-mobile" : ""
-      } ${isDark ? "is-dark" : ""} ${presenting ? "is-presenting" : ""}`}
+      } ${isDark ? "is-dark" : ""} ${presenting ? "is-presenting" : ""} ${
+        writingActive ? "is-writing" : ""
+      }`}
       data-sidebar-tab={sidebarOpen && !presenting ? sidebarTab : "closed"}
     >
       {!presenting && (
@@ -2629,6 +2654,15 @@ function BoardCanvas({ id }) {
         )}
         {!readOnly && !presenting && (
           <NoteAnchorOverlay busRef={noteBorderBusRef} isDark={isDark} />
+        )}
+        {api && !readOnly && !presenting && (
+          <PenBox
+            api={api}
+            isZh={isZh}
+            isDark={isDark}
+            writingMode={writingMode}
+            onToggleWritingMode={() => setWritingMode((v) => !v)}
+          />
         )}
         <SmartGuidesOverlay
           busRef={smartGuidesBusRef}
