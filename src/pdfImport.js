@@ -96,12 +96,25 @@ export async function inspectPdfFile(file, options = {}) {
   const loadingTask = pdfjsLib.getDocument(
     buildPdfDocumentParams(new Uint8Array(buf), options)
   );
-  const pdfDoc = await loadingTask.promise;
-  const firstPage = await pdfDoc.getPage(1);
-  const vp = firstPage.getViewport({ scale: 1 });
-  firstPage.cleanup();
+  // In PDF.js 6 only the loading task can tear down the worker; the document
+  // proxy has no destroy(). Hand callers a disposer and clean up on failure.
+  const dispose = () => {
+    loadingTask.destroy().catch(() => {});
+  };
+  let pdfDoc;
+  let vp;
+  try {
+    pdfDoc = await loadingTask.promise;
+    const firstPage = await pdfDoc.getPage(1);
+    vp = firstPage.getViewport({ scale: 1 });
+    firstPage.cleanup();
+  } catch (err) {
+    dispose();
+    throw err;
+  }
   return {
     pdfDoc,
+    dispose,
     numPages: pdfDoc.numPages,
     fileName: file.name || "document.pdf",
     firstPageSize: { width: vp.width, height: vp.height },

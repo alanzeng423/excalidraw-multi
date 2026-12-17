@@ -39,6 +39,7 @@ export default function PdfImportModal({
   const [progress, setProgress] = useState(null); // { current, total, pageNumber }
 
   const pdfDocRef = useRef(null);
+  const disposePdfRef = useRef(null);
   const abortRef = useRef(null);
   const importRunIdRef = useRef(0);
   const mountedRef = useRef(true);
@@ -63,10 +64,11 @@ export default function PdfImportModal({
         const mod = await import("./pdfImport");
         const info = await mod.inspectPdfFile(file);
         if (cancelled) {
-          info.pdfDoc?.destroy?.();
+          info.dispose();
           return;
         }
         pdfDocRef.current = info.pdfDoc;
+        disposePdfRef.current = info.dispose;
         setNumPages(info.numPages);
         setAddPageHeadings(info.numPages > 1);
         if (info.numPages > 20) {
@@ -92,7 +94,8 @@ export default function PdfImportModal({
     return () => {
       cancelled = true;
       abortRef.current?.abort();
-      pdfDocRef.current?.destroy?.();
+      disposePdfRef.current?.();
+      disposePdfRef.current = null;
       pdfDocRef.current = null;
     };
   }, [file, isZh]);
