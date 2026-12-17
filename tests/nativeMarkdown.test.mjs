@@ -208,3 +208,46 @@ test("Inline color/highlight tags never trigger code-block width inflation or sp
   const blockW = measureBlockWidth(ctx, codeLines, fontStr, false);
   assert.ok(blockW >= 220);
 });
+
+test("#18: wrapped italic and inline code keep their style and hide delimiters", () => {
+  const ctx = createMockMeasureCtx();
+  const fontStr = "20px Excalifont, Xiaolai, sans-serif";
+  const visible = (lines) =>
+    lines.map((l) => parseInlineSpans(l).map((s) => s.text).join("")).join(" ");
+
+  for (const [input, flag] of [
+    ["*Good morning everyone*", "italic"],
+    ["`Good morning everyone`", "code"],
+    ["say *Good morning everyone* now", "italic"],
+    ["say `Good morning everyone` now", "code"],
+  ]) {
+    // Wide control: one line, styled, no delimiters
+    const wide = balanceWrappedLines(wrapMarkdownText(ctx, input, fontStr, 500, false).split("\n"));
+    assert.equal(wide.length, 1, input);
+
+    const narrow = balanceWrappedLines(
+      wrapMarkdownText(ctx, input, fontStr, 110, false).split("\n")
+    );
+    assert.ok(narrow.length >= 3, `${input} wraps: ${JSON.stringify(narrow)}`);
+    assert.equal(visible(narrow), visible(wide), `${input}: ${JSON.stringify(narrow)}`);
+    const words = new Set(["Good", "morning", "everyone"]);
+    for (const l of narrow) {
+      for (const s of parseInlineSpans(l)) {
+        assert.equal(/[*`]/.test(s.text), false, `${input}: delimiter in ${JSON.stringify(s)}`);
+        if (words.has(s.text.trim())) assert.equal(Boolean(s[flag]), true, `${input}: ${JSON.stringify(s)}`);
+      }
+    }
+  }
+});
+
+test("#18: balancer carries italic / code across lines without touching bold or lists", () => {
+  assert.deepEqual(balanceWrappedLines(["前缀*斜体", "继续*结束"]), ["前缀*斜体*", "*继续*结束"]);
+  assert.deepEqual(balanceWrappedLines(["a `code", "more` b"]), ["a `code`", "`more` b"]);
+  // `*` inside carried code is literal
+  assert.deepEqual(balanceWrappedLines(["`a*b", "c*d`"]), ["`a*b`", "`c*d`"]);
+  // Bold inside italic is not mistaken for the italic closer
+  assert.deepEqual(balanceWrappedLines(["*x **y**", "z*"]), ["*x **y***", "*z*"]);
+  // List markers and lone asterisks are untouched
+  assert.deepEqual(balanceWrappedLines(["* item one", "* item two"]), ["* item one", "* item two"]);
+  assert.deepEqual(balanceWrappedLines(["2 * 3 = 6", "ok"]), ["2 * 3 = 6", "ok"]);
+});

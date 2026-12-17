@@ -489,14 +489,15 @@ export function balanceWrappedLines(lines) {
   const joined = lines.join("\n");
   if (
     !joined.includes("{") &&
-    !joined.includes("**") &&
+    !joined.includes("*") &&
+    !joined.includes("`") &&
     !joined.includes("~~") &&
     !joined.includes("==")
   ) {
     return lines;
   }
 
-  const SYMMETRIC_TOKENS = ["***", "**", "~~", "=="];
+  const SYMMETRIC_TOKENS = ["***", "**", "~~", "==", "*"];
   const out = [];
   // Each item: { open, close, tag, symmetric, emitted }
   const openStack = [];
@@ -540,6 +541,20 @@ export function balanceWrappedLines(lines) {
     let i = 0;
     const len = raw.length;
     while (i < len) {
+      // Inside inline code carried over from an earlier line everything is
+      // literal until the closing backtick.
+      const top = openStack[openStack.length - 1];
+      if (top?.code) {
+        if (raw[i] === "`") {
+          if (top.emitted) lineBuf += "`";
+          openStack.pop();
+        } else {
+          lineBuf += flushPendingOpens(false);
+          lineBuf += raw[i];
+        }
+        i += 1;
+        continue;
+      }
       if (raw[i] === "\\" && i + 1 < len) {
         lineBuf += flushPendingOpens(false);
         lineBuf += raw.slice(i, i + 2);
@@ -554,6 +569,12 @@ export function balanceWrappedLines(lines) {
           i = end + 1;
           continue;
         }
+        // Code span that wraps onto a later line
+        if (end === -1 && i + 1 < len && remainingText.includes("`")) {
+          openStack.push({ open: "`", close: "`", tag: "`", symmetric: false, code: true, emitted: false });
+          i += 1;
+          continue;
+        }
       }
 
       // Check closing tag against openStack (top-down)
@@ -561,6 +582,8 @@ export function balanceWrappedLines(lines) {
       for (let s = openStack.length - 1; s >= 0; s -= 1) {
         const item = openStack[s];
         const closeTok = item.close;
+        // A lone `*` closes italic; `**` here is bold, not the italic closer.
+        if (closeTok === "*" && (raw[i + 1] === "*" || raw[i - 1] === "*")) continue;
         if (raw.startsWith(closeTok, i)) {
           // If this tag was already emitted on this line, emit its closing delimiter.
           // Otherwise it closed before any content appeared on this line (e.g. closing
@@ -605,7 +628,9 @@ export function balanceWrappedLines(lines) {
           const afterIdx = i + tok.length;
           // Allow opening either at end-of-line (wrapped right after delimiter)
           // or when followed by a non-whitespace character.
-          const validStart = afterIdx === len || !/\s/.test(raw[afterIdx]);
+          const validStart =
+            (afterIdx === len || !/\s/.test(raw[afterIdx])) &&
+            (tok !== "*" || (raw[afterIdx] !== "*" && raw[i - 1] !== "*"));
           const restOfLine = raw.slice(afterIdx);
           if (
             validStart &&
