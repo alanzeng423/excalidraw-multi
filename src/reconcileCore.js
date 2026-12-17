@@ -407,3 +407,36 @@ export function buildRestoredElements(currentElements, snapshotElements, now = D
   return result;
 }
 
+
+/** File ids referenced by live image elements. */
+export function collectImageFileIds(elements) {
+  const ids = new Set();
+  for (const el of Array.isArray(elements) ? elements : []) {
+    if (el && !el.isDeleted && el.type === "image" && el.fileId) ids.add(el.fileId);
+  }
+  return [...ids];
+}
+
+/** Keeps only well-formed `{ fileId: blobHash }` entries. */
+export function sanitizeFileRefs(fileRefs) {
+  const out = {};
+  if (!fileRefs || typeof fileRefs !== "object") return out;
+  for (const [fileId, hash] of Object.entries(fileRefs)) {
+    if (fileId && typeof hash === "string" && hash) out[fileId] = hash;
+  }
+  return out;
+}
+
+/**
+ * `{ fileId: blobHash }` for images a snapshot needs that this device lacks and
+ * whose blob the snapshot recorded.
+ */
+export function missingSnapshotFileRefs(elements, fileRefs, haveFiles) {
+  const refs = sanitizeFileRefs(fileRefs);
+  const missing = {};
+  for (const fileId of collectImageFileIds(elements)) {
+    if (haveFiles?.[fileId]) continue;
+    if (refs[fileId]) missing[fileId] = refs[fileId];
+  }
+  return missing;
+}

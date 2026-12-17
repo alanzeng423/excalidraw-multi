@@ -12,6 +12,7 @@ import {
 } from "./storage";
 import {
   deleteBoardSnapshotFromCloud,
+  ensureSnapshotFilesLocal,
   pullBoardSnapshotsFromCloud,
   pushBoardSnapshotToCloud,
   scheduleCloudSync,
@@ -180,6 +181,8 @@ export default function HistoryModal({
     setRestoring(true);
     setFeedback(null);
     try {
+      // Fetch images this version needs but this device never had (best-effort).
+      await ensureSnapshotFilesLocal(boardId, selectedId).catch(() => 0);
       const res = await restoreBoardSnapshot(
         boardId,
         selectedId,
@@ -201,6 +204,7 @@ export default function HistoryModal({
     if (!selectedData) return;
     setRestoring(true);
     try {
+      await ensureSnapshotFilesLocal(boardId, selectedId).catch(() => 0);
       const { files } = await loadBoard(boardId);
       const snap = snapshots.find((s) => s.id === selectedId);
       const suffix = snap?.label

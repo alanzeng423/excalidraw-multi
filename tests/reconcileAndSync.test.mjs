@@ -14,13 +14,16 @@ import {
 import {
   buildElementWatermark,
   buildRestoredElements,
+  collectImageFileIds,
   computeElementsSignature,
   diffElementsForPush,
   isTrashExpired,
   mergeBoardMeta,
+  missingSnapshotFileRefs,
   pickWinningElement,
   pruneSnapshots,
   reconcileElements,
+  sanitizeFileRefs,
   shouldCreateAutoSnapshot,
 } from "../src/reconcileCore.js";
 import {
@@ -256,4 +259,22 @@ test("Snapshots throttle, prune retention, and sync-safe restore beats newer rem
   assert.equal(byId.get("keep").version, 11);
   assert.equal(byId.get("extra").isDeleted, true);
   assert.equal(byId.get("extra").version, 5);
+});
+
+test("#15: snapshot file refs cover live images and restore fetches only what is missing", () => {
+  const elements = [
+    { id: "img1", type: "image", fileId: "f1" },
+    { id: "img2", type: "image", fileId: "f2" },
+    { id: "img3", type: "image", fileId: "f3", isDeleted: true },
+    { id: "img4", type: "image", fileId: "f1" },
+    { id: "r", type: "rectangle" },
+  ];
+  assert.deepEqual(collectImageFileIds(elements).sort(), ["f1", "f2"]);
+  assert.deepEqual(sanitizeFileRefs({ f1: "h1", f2: 5, "": "x", f3: "" }), { f1: "h1" });
+  // Fresh device: has nothing; snapshot recorded both blobs -> fetch both
+  assert.deepEqual(missingSnapshotFileRefs(elements, { f1: "h1", f2: "h2" }, {}), { f1: "h1", f2: "h2" });
+  // Device that already caches f1 only fetches f2
+  assert.deepEqual(missingSnapshotFileRefs(elements, { f1: "h1", f2: "h2" }, { f1: {} }), { f2: "h2" });
+  // Old snapshots without refs degrade gracefully
+  assert.deepEqual(missingSnapshotFileRefs(elements, undefined, {}), {});
 });

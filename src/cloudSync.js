@@ -12,6 +12,7 @@ import {
   listFolders,
   listTombstones,
   loadBoard,
+  loadBoardSnapshotData,
   loadLibraryData,
   loadSyncCredentials,
   loadSyncWatermarks,
@@ -35,8 +36,11 @@ import {
 } from "./syncCrypto";
 import {
   buildElementWatermark,
+  collectImageFileIds,
   diffElementsForPush,
   mergeBoardMeta,
+  missingSnapshotFileRefs,
+  sanitizeFileRefs,
 } from "./reconcileCore";
 import { createSyncQueue } from "./syncQueue";
 
@@ -1023,13 +1027,46 @@ export function scheduleCloudSync(delayMs = 1200) {
 /**
  * Uploads a single newly created board snapshot to Cloud Sync (best-effort).
  */
+// Watermarks copy for side paths (snapshots/restore) that must not race the
+// main sync loop's own watermark writes; the cache it fills is just discarded.
+async function scratchWatermarks() {
+  const wm = (await loadSyncWatermarks()) || {};
+  return {
+    ...wm,
+    fileHashMap: { ...(wm.fileHashMap || {}) },
+    uploadedBlobs: { ...(wm.uploadedBlobs || {}) },
+  };
+}
+
+/**
+ * Uploads (if needed) the images a snapshot uses and returns their
+ * `{ fileId: blobHash }` map, so the milestone can restore them on a device
+ * that never saw those images in the live board.
+ */
+async function buildSnapshotFileRefs(creds, boardId, elements) {
+  const ids = collectImageFileIds(elements);
+  if (ids.length === 0) return {};
+  const { files } = await loadBoard(boardId);
+  const subset = {};
+  for (const id of ids) if (files?.[id]) subset[id] = files[id];
+  if (Object.keys(subset).length === 0) return {};
+  return ensureBlobsUploaded(creds, await scratchWatermarks(), subset);
+}
+
 export async function pushBoardSnapshotToCloud(boardId, snapshotMeta, snapshotData) {
   if (!activeCreds?.enabled || !snapshotMeta || !snapshotData) return false;
   const creds = activeCreds;
+  const elements = snapshotData.elements || [];
+  const fileRefs = {
+    // Refs recorded when this snapshot was pulled from the cloud (re-push case)
+    ...sanitizeFileRefs(snapshotData.fileRefs),
+    ...(await buildSnapshotFileRefs(creds, boardId, elements).catch(() => ({}))),
+  };
   const payload = {
     label: snapshotMeta.label || "",
-    elements: snapshotData.elements || [],
+    elements,
     appState: stripAppState(snapshotData.appState || {}),
+    fileRefs,
   };
   const cipher = await encryptJson(
     creds.encKey,
@@ -1105,11 +1142,36 @@ export async function pullBoardSnapshotsFromCloud(boardId) {
         {
           elements: Array.isArray(dec?.elements) ? dec.elements : [],
           appState: dec?.appState || {},
+          fileRefs: sanitizeFileRefs(dec?.fileRefs),
         }
       );
     } catch {}
   }
   return true;
+}
+
+/**
+ * Before restoring or forking a snapshot, download images it references that
+ * this device doesn't have (e.g. removed from the live board before this
+ * device joined). Returns the number of files fetched.
+ */
+export async function ensureSnapshotFilesLocal(boardId, snapshotId) {
+  if (!activeCreds?.enabled || !boardId || !snapshotId) return 0;
+  const creds = activeCreds;
+  const data = await loadBoardSnapshotData(boardId, snapshotId);
+  if (!data) return 0;
+  const { files } = await loadBoard(boardId);
+  const missing = missingSnapshotFileRefs(data.elements, data.fileRefs, files);
+  if (Object.keys(missing).length === 0) return 0;
+  const downloaded = await fetchMissingBlobsForBoard(
+    creds,
+    await scratchWatermarks(),
+    boardId,
+    missing
+  );
+  if (!downloaded) return 0;
+  await applyRemoteBoardDelta(boardId, { remoteFiles: downloaded });
+  return Object.keys(downloaded).length;
 }
 
 export function resetBoardWatermark(boardId) {
