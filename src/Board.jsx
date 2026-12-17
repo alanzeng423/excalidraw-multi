@@ -249,6 +249,21 @@ function BoardCanvas({ id }) {
     mq.addEventListener?.("change", sync);
     return () => mq.removeEventListener?.("change", sync);
   }, []);
+  // Excalidraw switches to its compact (mobile) layout based on the *canvas*
+  // size, not the window: e.g. a 920px window with the sidebar open, or a short
+  // landscape phone. Mirror that so exactly one app toolbar is always mounted.
+  const [editorCompact, setEditorCompact] = useState(false);
+  useEffect(() => {
+    if (!api) return;
+    const el = document.querySelector(".board .excalidraw.excalidraw-container");
+    if (!el) return;
+    const sync = () => setEditorCompact(el.classList.contains("excalidraw--mobile"));
+    sync();
+    const mo = new MutationObserver(sync);
+    mo.observe(el, { attributes: true, attributeFilter: ["class"] });
+    return () => mo.disconnect();
+  }, [api]);
+  const showMobileHeader = (isMobileViewport || editorCompact) && !presenting;
   const [outlineItems, setOutlineItems] = useState([]);
   const [hasPropsPanel, setHasPropsPanel] = useState(false);
   const [noteAnchorState, setNoteAnchorState] = useState(null); // { id, pinned, showBorder, isPlaceholder, selected, left, top }
@@ -2423,7 +2438,7 @@ function BoardCanvas({ id }) {
     <div
       className={`board ${sidebarOpen && !presenting ? "has-sidebar-open" : ""} ${
         isMobileViewport ? "is-mobile" : ""
-      } ${isDark ? "is-dark" : ""} ${presenting ? "is-presenting" : ""} ${
+      } ${showMobileHeader ? "has-mobile-header" : ""} ${isDark ? "is-dark" : ""} ${presenting ? "is-presenting" : ""} ${
         writingActive ? "is-writing" : ""
       }`}
       data-sidebar-tab={sidebarOpen && !presenting ? sidebarTab : "closed"}
@@ -2476,7 +2491,7 @@ function BoardCanvas({ id }) {
         onDragOverCapture={handleStageDragOverCapture}
         onDropCapture={handleStageDropCapture}
       >
-        {isMobileViewport && !presenting && (
+        {showMobileHeader && (
           <header
             className={`mobile-board-header ${isDark ? "is-dark" : ""}`}
             onPointerDown={(e) => e.stopPropagation()}
@@ -2702,11 +2717,11 @@ function BoardCanvas({ id }) {
           <div
             className={`note-anchor-bar ${isDark ? "is-dark" : ""}`}
             style={{
-              left: isMobileViewport
+              left: showMobileHeader
                 ? "8px"
                 : `${Math.max(16, noteAnchorState.left)}px`,
               top: `${Math.max(
-                isMobileViewport ? 104 : 70,
+                showMobileHeader ? 104 : 70,
                 noteAnchorState.top - (noteAnchorState.showBorder ? 48 : 40)
               )}px`,
             }}
@@ -2775,7 +2790,7 @@ function BoardCanvas({ id }) {
         renderEmbeddable={renderEmbeddable}
         UIOptions={{ canvasActions: { toggleTheme: true } }}
         renderTopRightUI={(excalidrawIsMobile) =>
-          presenting || excalidrawIsMobile || isMobileViewport ? null : (
+          presenting || excalidrawIsMobile || showMobileHeader ? null : (
           <div className="board-topbar-island">
             {!sidebarOpen && (
               <button

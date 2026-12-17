@@ -7965,12 +7965,12 @@ body.is-marquee-selecting * {
 }
 
 /* Offset Excalidraw's top toolbar & board banners cleanly below mobile header */
-.board.is-mobile:not(.is-presenting) .excalidraw .FixedSideContainer_side_top {
+.board.has-mobile-header .excalidraw .FixedSideContainer_side_top {
   top: calc(48px + env(safe-area-inset-top, 0px) + var(--editor-container-padding, 6px));
   padding-top: 0;
 }
 
-.board.is-mobile .banner {
+.board.has-mobile-header .banner {
   top: calc(48px + env(safe-area-inset-top, 0px));
   max-width: calc(100vw - 16px);
   font-size: 12px;
