@@ -141,6 +141,14 @@ export default function CloudSyncModal({
     try {
       const res = await syncCloudNow({ forceFull });
       refreshServerInfo();
+      if (!res) {
+        // Offline or sync disabled: nothing ran, so don't report success.
+        setFeedback({
+          ok: false,
+          text: isZh ? "未能同步：当前离线或云同步未启用" : "Not synced: offline or Cloud Sync is off",
+        });
+        return;
+      }
       const pulled = (res?.pulledEntities || 0) + (res?.pulledElements || 0);
       const pushed = (res?.pushedEntities || 0) + (res?.pushedElements || 0);
       setFeedback({

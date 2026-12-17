@@ -38,6 +38,7 @@ import {
   diffElementsForPush,
   mergeBoardMeta,
 } from "./reconcileCore";
+import { createSyncQueue } from "./syncQueue";
 
 const MAX_ELEMENTS_PER_PUSH = 220;
 
@@ -56,8 +57,7 @@ let syncState = {
 };
 
 const listeners = new Set();
-let inFlightSync = null;
-let syncAgainQueued = false;
+const syncQueue = createSyncQueue();
 let pushTimer = null;
 let ws = null;
 let wsPingTimer = null;
@@ -963,14 +963,13 @@ export async function syncCloudNow({ forceFull = false, pullOnly = false } = {})
     return null;
   }
 
-  if (inFlightSync) {
-    syncAgainQueued = true;
-    return inFlightSync;
-  }
+  return syncQueue.run({ forceFull, pullOnly }, runSyncOnce, syncCloudNow);
+}
 
+async function runSyncOnce({ forceFull, pullOnly }) {
   emitState({ status: "syncing", error: "" });
 
-  inFlightSync = (async () => {
+  try {
     const creds = activeCreds;
     const watermarks = await loadSyncWatermarks();
 
@@ -1004,25 +1003,13 @@ export async function syncCloudNow({ forceFull = false, pullOnly = false } = {})
       ...pushRes,
       timestamp: now,
     };
-  })()
-    .catch((err) => {
-      emitState({
-        status: "error",
-        error: err?.message || String(err),
-      });
-      throw err;
-    })
-    .finally(() => {
-      inFlightSync = null;
-      if (syncAgainQueued) {
-        syncAgainQueued = false;
-        setTimeout(() => {
-          syncCloudNow().catch(() => {});
-        }, 300);
-      }
+  } catch (err) {
+    emitState({
+      status: "error",
+      error: err?.message || String(err),
     });
-
-  return inFlightSync;
+    throw err;
+  }
 }
 
 export function scheduleCloudSync(delayMs = 1200) {
