@@ -248,3 +248,17 @@ export function midpoint(a, b) {
 export function distance(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
+
+/**
+ * The viewport a gesture should start from: the committed app state with any
+ * not-yet-flushed scroll/zoom patch applied on top.
+ */
+export function withPendingViewport(appState, pending) {
+  if (!pending) return appState;
+  return {
+    ...appState,
+    scrollX: pending.scrollX ?? appState.scrollX,
+    scrollY: pending.scrollY ?? appState.scrollY,
+    zoom: pending.zoom ?? appState.zoom,
+  };
+}
