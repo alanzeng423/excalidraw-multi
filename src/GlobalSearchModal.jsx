@@ -110,6 +110,11 @@ export default function GlobalSearchModal({
     return next;
   }, [indexData.docs, liveBoardDoc]);
 
+  const partiallyIndexed = useMemo(
+    () => mergedDocs.some((d) => d?.truncated),
+    [mergedDocs]
+  );
+
   const hits = useMemo(
     () =>
       searchWorkspaceDocs(mergedDocs, query, {
@@ -265,8 +270,12 @@ export default function GlobalSearchModal({
             <div className="gsearch-empty">
               {hasQuery
                 ? isZh
-                  ? `未找到包含「${query.trim()}」的内容`
-                  : `No matches found for "${query.trim()}"`
+                  ? `未找到包含「${query.trim()}」的内容${
+                      partiallyIndexed ? "（部分超大画板只建立了部分索引）" : ""
+                    }`
+                  : `No matches found for "${query.trim()}"${
+                      partiallyIndexed ? " (some very large boards are only partly indexed)" : ""
+                    }`
                 : isZh
                   ? "暂无画板"
                   : "No boards yet"}

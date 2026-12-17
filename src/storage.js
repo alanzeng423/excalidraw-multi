@@ -1,7 +1,7 @@
 import { createStore, del, delMany, get, getMany, keys, set } from "idb-keyval";
 import { findBoardByRef, isSlugTaken, normalizeBoardSlug } from "./slugCore";
 import { isBoardVisibleInScope } from "./selectionCore";
-import { extractBoardSearchDoc } from "./searchCore";
+import { extractBoardSearchDoc, SEARCH_INDEX_VERSION } from "./searchCore";
 import { DEVICE_APP_STATE_KEYS } from "./penCore";
 import {
   DEFAULT_MAX_AUTO_SNAPSHOTS,
@@ -1156,6 +1156,7 @@ export async function loadWorkspaceSearchIndex() {
     const stale =
       !doc ||
       !Array.isArray(doc.items) ||
+      doc.version !== SEARCH_INDEX_VERSION ||
       (Number(doc.indexedAt) || 0) < (Number(meta.contentUpdatedAt) || 0);
     if (stale) {
       missingBoards.push(meta);

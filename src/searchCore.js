@@ -5,13 +5,39 @@
 
 import { stripInlineMarkdown } from "./outlineCore.js";
 
-const MAX_ITEM_TEXT_LEN = 320;
-const MAX_ITEMS_PER_BOARD = 260;
+// Bump when the shape of stored docs changes so cached indexes get rebuilt.
+export const SEARCH_INDEX_VERSION = 2;
+// Long text is split into overlapping chunks rather than truncated, so every
+// part of a paragraph stays searchable. The overlap keeps terms that straddle a
+// chunk boundary findable.
+const MAX_ITEM_TEXT_LEN = 600;
+const CHUNK_OVERLAP = 48;
+// Safety valve for pathological boards; hitting it marks the doc `truncated`.
+const MAX_ITEMS_PER_BOARD = 5000;
 
 function compactWhitespace(str) {
   return String(str ?? "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+export function splitSearchText(str, maxLen = MAX_ITEM_TEXT_LEN, overlap = CHUNK_OVERLAP) {
+  const s = compactWhitespace(str);
+  if (s.length <= maxLen) return s ? [s] : [];
+  const chunks = [];
+  let start = 0;
+  while (start < s.length) {
+    let end = Math.min(s.length, start + maxLen);
+    if (end < s.length) {
+      // Prefer breaking at a space in the last fifth of the chunk.
+      const space = s.lastIndexOf(" ", end);
+      if (space > start + maxLen * 0.8) end = space;
+    }
+    chunks.push(s.slice(start, end).trim());
+    if (end >= s.length) break;
+    start = Math.max(start + 1, end - overlap);
+  }
+  return chunks.filter(Boolean);
 }
 
 function truncateText(str, maxLen = MAX_ITEM_TEXT_LEN) {
@@ -28,14 +54,18 @@ export function extractBoardSearchDoc(boardMeta, scene) {
   const boardId = String(boardMeta?.id || "");
   const elements = Array.isArray(scene?.elements) ? scene.elements : [];
   const items = [];
+  let truncated = false;
 
   const pushItem = (item) => {
-    if (items.length >= MAX_ITEMS_PER_BOARD) return;
-    const clean = truncateText(item.text);
-    if (!clean) return;
-    items.push({
-      ...item,
-      text: clean,
+    const chunks = splitSearchText(item.text);
+    const first = items.length;
+    chunks.forEach((text, part) => {
+      if (items.length >= MAX_ITEMS_PER_BOARD) {
+        truncated = true;
+        return;
+      }
+      // Continuation chunks point at the first chunk so search can merge them.
+      items.push(part === 0 ? { ...item, text } : { ...item, text, partOf: first });
     });
   };
 
@@ -222,6 +252,8 @@ export function extractBoardSearchDoc(boardMeta, scene) {
     folderId: boardMeta?.folderId || null,
     updatedAt: Number(boardMeta?.updatedAt) || 0,
     indexedAt: Date.now(),
+    version: SEARCH_INDEX_VERSION,
+    truncated,
     items,
   };
 }
@@ -488,9 +520,21 @@ export function searchWorkspaceDocs(
         lineHeight: item.lineHeight,
         snippet: buildHighlightedSnippet(item.text, terms, 112),
         score,
+        itemKey: item.partOf ?? idx,
       });
     }
 
+    // Overlapping chunks of one paragraph can both match; keep the best one.
+    const bestByItem = new Map();
+    for (const hit of itemHits) {
+      const prev = bestByItem.get(hit.itemKey);
+      if (!prev || hit.score > prev.score) bestByItem.set(hit.itemKey, hit);
+    }
+    itemHits.length = 0;
+    for (const hit of bestByItem.values()) {
+      delete hit.itemKey;
+      itemHits.push(hit);
+    }
     itemHits.sort((a, b) => b.score - a.score);
     const capped = itemHits.slice(0, maxPerBoard);
     if (capped.length > 0 && itemHits.length > maxPerBoard) {

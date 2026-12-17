@@ -179,3 +179,54 @@ test("tokenizeSearchQuery and buildHighlightedSnippet merge overlapping match sp
     "零知识端到端加密使用 Cloudflare R2 存储大图片和 PDF 页面"
   );
 });
+
+test("#13: text deep inside a long paragraph or markdown line is still found", () => {
+  const filler = "lorem ipsum dolor sit amet ".repeat(40); // ~1080 chars
+  const doc = extractBoardSearchDoc(
+    { id: "long", title: "Long", updatedAt: 1 },
+    {
+      elements: [
+        { id: "t", type: "text", text: `${filler}zanzibarword tail`, x: 0, y: 0 },
+        {
+          id: "md",
+          type: "embeddable",
+          link: "markdown://x",
+          customData: { type: "markdown", markdown: `${filler}quokkaterm end` },
+          x: 0,
+          y: 0,
+        },
+        { id: "cjk", type: "text", text: "字".repeat(1500) + "独角兽" + "字".repeat(10), x: 0, y: 0 },
+      ],
+    }
+  );
+  assert.equal(doc.truncated, false);
+  for (const [q, id] of [["zanzibarword", "t"], ["quokkaterm", "md"], ["独角兽", "cjk"], ["tail", "t"]]) {
+    const hits = searchWorkspaceDocs([doc], q).filter((h) => h.elementId);
+    assert.equal(hits.length, 1, `${q}: ${hits.length} hits`);
+    assert.equal(hits[0].elementId, id);
+    assert.ok(hits[0].snippet.some((p) => p.match), `${q} highlighted`);
+  }
+  // A term matched by two overlapping chunks yields one hit, not two
+  assert.equal(searchWorkspaceDocs([doc], "lorem").filter((h) => h.elementId === "t").length, 1);
+});
+
+test("#13: terms that straddle a chunk boundary are found", async () => {
+  const { splitSearchText } = await import("../src/searchCore.js");
+  const text = "a".repeat(590) + "boundaryterm" + "b".repeat(600);
+  const chunks = splitSearchText(text);
+  assert.ok(chunks.length >= 2);
+  assert.ok(chunks.some((c) => c.includes("boundaryterm")));
+  assert.equal(chunks.join("").replace(/\s/g, "").length >= text.length, true);
+});
+
+test("#13: a board with hundreds of notes indexes all of them", () => {
+  const elements = [];
+  for (let i = 0; i < 400; i += 1) {
+    elements.push({ id: `n${i}`, type: "text", text: `note ${i}`, x: 0, y: i * 30 });
+  }
+  elements.push({ id: "target", type: "text", text: "needleword", x: 0, y: 0 });
+  const doc = extractBoardSearchDoc({ id: "many", title: "Many", updatedAt: 1 }, { elements });
+  const hits = searchWorkspaceDocs([doc], "needleword").filter((h) => h.elementId);
+  assert.equal(hits.length, 1);
+  assert.equal(doc.version, 2);
+});
