@@ -84,6 +84,14 @@ const CUSTOM_ENGLISH_FONTS = [
       },
     ],
   },
+  {
+    // Calibri (personal-use build). Single full font file, no unicode-range split.
+    id: 15,
+    family: "Calibri",
+    metrics: { unitsPerEm: 2048, ascender: 1536, descender: -512, lineHeight: 1.22 },
+    iconVar: "la",
+    faces: [{ uri: "./fonts/Custom/Calibri.woff2" }],
+  },
 ];
 
 function parseLxgwWenkaiSubsets() {

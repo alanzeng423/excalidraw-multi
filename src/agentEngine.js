@@ -63,6 +63,7 @@ const FONT_FAMILY_MAP = {
   "open sans": 12,
   playwrite: 13,
   bentham: 14,
+  calibri: 15,
 };
 
 function genId(prefix = "ag") {

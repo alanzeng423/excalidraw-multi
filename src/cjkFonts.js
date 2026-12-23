@@ -16,6 +16,7 @@ export const ENGLISH_FONT_FAMILIES = {
   12: "Open Sans",
   13: "Playwrite AR Guides",
   14: "Bentham",
+  15: "Calibri",
 };
 
 export const LATIN_FONT_OPTIONS = [
@@ -135,6 +136,15 @@ export const LATIN_FONT_OPTIONS = [
     tagZh: "古典衬线",
     tagEn: "Classic Serif",
     previewFamily: '"Bentham", Georgia, serif',
+  },
+  {
+    id: 15,
+    name: "Calibri",
+    zh: "Calibri",
+    en: "Calibri",
+    tagZh: "Office 无衬线",
+    tagEn: "Office Sans",
+    previewFamily: 'Calibri, Carlito, "Segoe UI", sans-serif',
   },
 ];
 
