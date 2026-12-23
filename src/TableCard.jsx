@@ -270,6 +270,14 @@ function NativeGridOverlay({
   return <svg ref={svgRef} className="table-grid-svg" aria-hidden="true" />;
 }
 
+// Set right before a table is inserted; the card consumes it once it becomes active
+let pendingCellEdit = null;
+
+/** Opens a cell for typing as soon as the given table card is active. */
+export function requestTableCellEdit(elementId, r, c) {
+  pendingCellEdit = { elementId, r, c };
+}
+
 export default function TableCard({
   element,
   theme,
@@ -326,6 +334,14 @@ export default function TableCard({
       dragOriginRef.current = null;
     }
   }, [isActive, readOnly]);
+
+  useEffect(() => {
+    if (!isActive || readOnly || pendingCellEdit?.elementId !== element.id) return;
+    const { r, c } = pendingCellEdit;
+    pendingCellEdit = null;
+    setRange({ r1: r, c1: c, r2: r, c2: c });
+    setEditingCell({ r, c });
+  }, [isActive, readOnly, element.id]);
 
   // Clamp selection if table shrinks
   useEffect(() => {
@@ -739,6 +755,19 @@ export default function TableCard({
     [table, isZh, updateCell, moveFocusTo, handleAppendRow]
   );
 
+  const clearRange = useCallback(() => {
+    if (!expandedRange) return;
+    const { r1, c1, r2, c2 } = expandedRange;
+    const nextRows = table.rows.map((row, ri) =>
+      row.map((cell, ci) =>
+        ri >= r1 && ri <= r2 && ci >= c1 && ci <= c2 && !cell.mergedInto
+          ? { ...cell, text: "" }
+          : cell
+      )
+    );
+    commit({ ...table, rows: nextRows });
+  }, [expandedRange, table, commit]);
+
   // Card-level shortcuts when a range is selected (not actively typing in textarea)
   const handleCardKeyDown = useCallback(
     (e) => {
@@ -772,24 +801,32 @@ export default function TableCard({
 
       if ((e.key === "Backspace" || e.key === "Delete") && expandedRange) {
         e.preventDefault();
-        const nextRows = table.rows.map((row, ri) =>
-          row.map((cell, ci) => {
-            if (
-              ri >= expandedRange.r1 &&
-              ri <= expandedRange.r2 &&
-              ci >= expandedRange.c1 &&
-              ci <= expandedRange.c2 &&
-              !cell.mergedInto
-            ) {
-              return { ...cell, text: "" };
-            }
-            return cell;
-          })
-        );
-        commit({ ...table, rows: nextRows });
+        clearRange();
       }
     },
-    [isActive, readOnly, editingCell, expandedRange, table, commit]
+    [isActive, readOnly, editingCell, expandedRange, table, commit, clearRange]
+  );
+
+  // Selected cells copy as tab-separated text (spreadsheets, and back into tables here)
+  const handleCardCopyCut = useCallback(
+    (e) => {
+      e.stopPropagation();
+      if (editingCell || !expandedRange) return;
+      const { r1, c1, r2, c2 } = expandedRange;
+      const tsv = table.rows
+        .slice(r1, r2 + 1)
+        .map((row) =>
+          row
+            .slice(c1, c2 + 1)
+            .map((cell) => String(cell.text ?? "").replace(/[\t\r\n]+/g, " "))
+            .join("\t")
+        )
+        .join("\n");
+      e.preventDefault();
+      e.clipboardData.setData("text/plain", tsv);
+      if (e.type === "cut" && !readOnly) clearRange();
+    },
+    [editingCell, expandedRange, table, readOnly, clearRange]
   );
 
   // Smart paste from Excel / Feishu / Google Sheets (TSV) or Markdown pipe table, or plain text
@@ -903,8 +940,8 @@ export default function TableCard({
         borderRadius: element.roundness ? "8px" : "0px",
       }}
       onWheel={isActive ? stop : undefined}
-      onCopy={isActive ? stop : undefined}
-      onCut={isActive ? stop : undefined}
+      onCopy={isActive ? handleCardCopyCut : undefined}
+      onCut={isActive ? handleCardCopyCut : undefined}
       onPaste={isActive ? stop : undefined}
       onKeyDown={isActive ? handleCardKeyDown : undefined}
       onKeyUp={isActive ? stop : undefined}

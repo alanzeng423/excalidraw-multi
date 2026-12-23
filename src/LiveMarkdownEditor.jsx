@@ -23,8 +23,64 @@ import {
   syncOrderedLineAttrs,
   tryLiveMarkdownRule,
 } from "./richMarkdownDom";
+import {
+  LIVE_MARKDOWN_MIME,
+  captureHtml,
+  captureSelection,
+  createEditHistory,
+  deleteSelection,
+  insertMarkdownAtCaret,
+  isEditorBlank,
+  restoreSelection,
+  serializeSelection,
+} from "./liveEditorDom";
+import { getElementFontFamilyStr } from "./cjkFonts";
+import { renderMarkdownHtml } from "./markdown";
+import { measureNativeTextBox } from "./nativeMarkdown";
+import { getAutoWrapCap, planAutoWrap } from "./textAutoWrap";
 
 const BOUND_TEXT_PADDING = 5;
+// Keep the caret clear of the floating toolbar (top) and zoom controls (bottom)
+const CARET_SAFE_INSET = { top: 76, right: 28, bottom: 76, left: 20 };
+const TYPING_INPUT_TYPES = new Set([
+  "insertText",
+  "insertCompositionText",
+  "insertFromComposition",
+  "deleteContentBackward",
+  "deleteContentForward",
+]);
+
+function measureElementText(el, text) {
+  return measureNativeTextBox(
+    text,
+    el.fontSize || 20,
+    getElementFontFamilyStr(el),
+    el.lineHeight || 1.25
+  ).width;
+}
+
+/** Caret for a click; beside a line counts as that line, above/below the text as none. */
+function caretRangeInside(editor, clientX, y) {
+  const box = editor.getBoundingClientRect();
+  if (y < box.top || y > box.bottom) return null;
+  const x = Math.min(Math.max(clientX, box.left + 1), box.right - 1);
+  if (document.caretRangeFromPoint) return document.caretRangeFromPoint(x, y);
+  const pos = document.caretPositionFromPoint?.(x, y);
+  if (!pos) return null;
+  const range = document.createRange();
+  range.setStart(pos.offsetNode, pos.offset);
+  range.collapse(true);
+  return range;
+}
+
+/** text/html flavour for rich targets (Docs, Word, Notion) */
+function markdownToClipboardHtml(markdown) {
+  return renderMarkdownHtml(
+    markdown
+      .replace(/\{\/?(?:c|color|bg|hl)(?::[^}\n]*)?\}/g, "")
+      .replace(/==([^=\n]+)==/g, "<mark>$1</mark>")
+  );
+}
 
 function getEditingElement(api) {
   if (!api) return null;
@@ -62,6 +118,14 @@ function getBoundContainerInnerHorizontal(container, textEl) {
   const innerLeft = container.x + BOUND_TEXT_PADDING;
   const maxWidth = Math.max(16, w - BOUND_TEXT_PADDING * 2);
   return { kind: "shape", innerLeft, maxWidth };
+}
+
+/** "undo" / "redo" for the platform's shortcut, else null */
+function getUndoStep(e) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return null;
+  const key = e.key.toLowerCase();
+  if (key === "z") return e.shiftKey ? "redo" : "undo";
+  return key === "y" && e.ctrlKey && !e.shiftKey ? "redo" : null;
 }
 
 function isCaretAtStartOf(container, range) {
@@ -148,6 +212,11 @@ export default function LiveMarkdownEditor({
   const hydratedTaRef = useRef(null);
   const suppressEnterUntilRef = useRef(0);
   const placeholderTextRef = useRef(null);
+  const historyRef = useRef(null);
+  if (historyRef.current === null) historyRef.current = createEditHistory();
+  const lastSelectionRef = useRef(null);
+  const wrapFloorRef = useRef(0);
+  const lastDblClickRef = useRef(null);
   const onFormatsChangeRef = useRef(onFormatsChange);
   onFormatsChangeRef.current = onFormatsChange;
   const isZhRef = useRef(isZh);
@@ -316,29 +385,114 @@ export default function LiveMarkdownEditor({
     };
   }, []);
 
-  const syncToTextarea = useCallback(() => {
-    const ta = taRef.current;
+  // Switch an over-long auto-sizing text box to a fixed, wrapping width
+  const applyAutoWrap = useCallback((md) => {
+    const curApi = apiRef.current;
+    const el = getEditingElement(curApi);
+    if (!el) return;
+    const appState = curApi.getAppState();
+    const cap = Math.max(
+      wrapFloorRef.current,
+      getAutoWrapCap({
+        fontSize: el.fontSize,
+        x: el.x,
+        scrollX: appState.scrollX,
+        zoom: appState.zoom?.value || 1,
+        viewportWidth: appState.width,
+      })
+    );
+    const patch = planAutoWrap(el, md, { cap, measure: (t) => measureElementText(el, t) });
+    if (!patch) return;
+    curApi.updateScene({
+      elements: curApi.getSceneElementsIncludingDeleted().map((item) =>
+        item.id === el.id
+          ? {
+              ...item,
+              ...patch,
+              version: (item.version || 0) + 1,
+              versionNonce: Math.floor(Math.random() * 2147483647),
+              updated: Date.now(),
+            }
+          : item
+      ),
+    });
+  }, []);
+
+  const recordHistory = useCallback((key = null) => {
     const editor = editorRef.current;
-    // Hard guard: never write to ta.value unless this exact textarea has been hydrated
-    if (!ta || !editor || hydratedTaRef.current !== ta) {
-      return ta?.value ?? "";
-    }
-    const md = domToMarkdown(editor);
-    if (placeholderTextRef.current !== null) {
-      if (md.trim().length === 0) {
-        if (ta.value !== placeholderTextRef.current) {
-          ta.value = placeholderTextRef.current;
-          ta.dispatchEvent(new Event("input", { bubbles: true }));
-        }
-        return "";
+    if (!editor || hydratedTaRef.current !== taRef.current) return;
+    const after = captureSelection(editor);
+    historyRef.current.record(captureHtml(editor), lastSelectionRef.current, after, key);
+    lastSelectionRef.current = after;
+  }, []);
+
+  const syncToTextarea = useCallback(
+    ({ historyKey = null, skipHistory = false } = {}) => {
+      const ta = taRef.current;
+      const editor = editorRef.current;
+      // Hard guard: never write to ta.value unless this exact textarea has been hydrated
+      if (!ta || !editor || hydratedTaRef.current !== ta) {
+        return ta?.value ?? "";
       }
-      placeholderTextRef.current = null;
-    }
-    if (ta.value !== md) {
-      ta.value = md;
-      ta.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-    return md;
+      if (!skipHistory) recordHistory(historyKey);
+      const md = domToMarkdown(editor);
+      // An emptied starter note goes back to its hint instead of disappearing
+      const isBlankStarter = placeholderTextRef.current !== null && isEditorBlank(editor);
+      const next = isBlankStarter ? placeholderTextRef.current : md;
+      if (ta.value !== next) {
+        if (!isBlankStarter) applyAutoWrap(md);
+        ta.value = next;
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      return isBlankStarter ? "" : md;
+    },
+    [applyAutoWrap, recordHistory]
+  );
+
+  // Pan the canvas so the caret stays on screen while typing
+  const revealCaret = useCallback(() => {
+    // Two frames: the wrapped box is laid out only after Excalidraw re-renders
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const curApi = apiRef.current;
+        const editor = editorRef.current;
+        const container = editor?.closest(".excalidraw-container") || editor?.closest(".excalidraw");
+        const sel = window.getSelection();
+        if (!curApi || !container || !sel?.rangeCount) return;
+        const range = sel.getRangeAt(0);
+        if (!editor.contains(range.endContainer)) return;
+
+        const caret = range.cloneRange();
+        caret.collapse(false);
+        let rect = caret.getBoundingClientRect();
+        if (!rect.height) {
+          const host =
+            range.endContainer.nodeType === 1
+              ? range.endContainer
+              : range.endContainer.parentElement;
+          const line = getClosestLineEl(host, editor) || getClosestCellEl(host, editor);
+          if (!line) return;
+          const lineRect = line.getBoundingClientRect();
+          rect = { left: lineRect.left, right: lineRect.left, top: lineRect.top, bottom: lineRect.bottom };
+        }
+
+        const box = container.getBoundingClientRect();
+        const safe = {
+          left: box.left + CARET_SAFE_INSET.left,
+          right: box.right - CARET_SAFE_INSET.right,
+          top: box.top + CARET_SAFE_INSET.top,
+          bottom: box.bottom - CARET_SAFE_INSET.bottom,
+        };
+        const dx = rect.right > safe.right ? safe.right - rect.right : rect.left < safe.left ? safe.left - rect.left : 0;
+        const dy = rect.bottom > safe.bottom ? safe.bottom - rect.bottom : rect.top < safe.top ? safe.top - rect.top : 0;
+        if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+        const { scrollX, scrollY, zoom } = curApi.getAppState();
+        const z = zoom?.value || 1;
+        curApi.updateScene({
+          appState: { scrollX: scrollX + dx / z, scrollY: scrollY + dy / z },
+        });
+      })
+    );
   }, []);
 
   const commitAndExit = useCallback(() => {
@@ -361,6 +515,32 @@ export default function LiveMarkdownEditor({
     const ta = taRef.current;
     if (!editor || hydratedTaRef.current !== ta) return;
     onFormatsChangeRef.current?.(detectActiveDomFormats(editor), domToMarkdown(editor));
+  }, []);
+
+  const stepHistory = useCallback(
+    (direction) => {
+      const editor = editorRef.current;
+      if (!editor || hydratedTaRef.current !== taRef.current) return;
+      const step = direction === "redo" ? historyRef.current.redo() : historyRef.current.undo();
+      if (!step) return;
+      editor.innerHTML = step.html;
+      restoreSelection(editor, step.sel);
+      lastSelectionRef.current = captureSelection(editor);
+      syncToTextarea({ skipHistory: true });
+      emitFormats();
+      revealCaret();
+    },
+    [syncToTextarea, emitFormats, revealCaret]
+  );
+
+  // Remember where the user double-clicked so editing starts at that spot
+  useEffect(() => {
+    const onDblClick = (e) => {
+      if (!e.isTrusted) return;
+      lastDblClickRef.current = { x: e.clientX, y: e.clientY, at: performance.now() };
+    };
+    window.addEventListener("dblclick", onDblClick, true);
+    return () => window.removeEventListener("dblclick", onDblClick, true);
   }, []);
 
   // Synchronously hydrate live DOM right when taEl mounts (zero RAF race, never clears existing text!)
@@ -408,7 +588,20 @@ export default function LiveMarkdownEditor({
           ? singleChild.querySelector("th, td")
           : null;
 
-      if (singleCodeWrap) {
+      const click = lastDblClickRef.current;
+      const clickRange =
+        click && performance.now() - click.at < 500
+          ? caretRangeInside(editor, click.x, click.y)
+          : null;
+      const clickedLine = clickRange ? getClosestLineEl(clickRange.startContainer, editor) : null;
+      const clickedCell = clickRange ? getClosestCellEl(clickRange.startContainer, editor) : null;
+
+      if (clickedLine || clickedCell) {
+        editor.focus({ preventScroll: true });
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(clickRange);
+      } else if (singleCodeWrap) {
         focusCodeBlockInput(singleCodeWrap, true);
       } else if (singleTableCell) {
         editor.focus({ preventScroll: true });
@@ -422,6 +615,12 @@ export default function LiveMarkdownEditor({
             : lastLine || editor;
         placeCaretIn(target, false);
       }
+
+      // Boxes that are already wider than the limit keep the width the user gave them
+      wrapFloorRef.current =
+        editingEl?.autoResize && !isPlaceholderNote ? editingEl.width || 0 : 0;
+      lastSelectionRef.current = captureSelection(editor);
+      historyRef.current.reset(captureHtml(editor), lastSelectionRef.current);
       emitFormats();
     }
 
@@ -457,6 +656,7 @@ export default function LiveMarkdownEditor({
         ) {
           savedExpandedRangeRef.current = null;
         }
+        lastSelectionRef.current = captureSelection(editor);
         emitFormats();
       }
     };
@@ -596,21 +796,22 @@ export default function LiveMarkdownEditor({
     const root = rootRef.current;
     if (!taEl || !root) return;
 
-    const updatePreFromInput = (inputEl) => {
+    const updatePreFromInput = (inputEl, historyKey = null) => {
       const wrap = inputEl.closest('[data-md-codeblock="1"]');
       const pre = wrap?.querySelector('[data-cb-pre="1"]');
       const lang = wrap?.getAttribute("data-lang") || "javascript";
       if (pre) {
         pre.innerHTML = renderCodePreHtml(inputEl.value, lang);
       }
-      syncToTextarea();
+      syncToTextarea({ historyKey });
+      revealCaret();
     };
 
     const onNativeInput = (e) => {
       const target = e.target;
       if (target instanceof HTMLTextAreaElement && target.getAttribute("data-cb-input") === "1") {
         e.stopPropagation();
-        updatePreFromInput(target);
+        updatePreFromInput(target, "code");
       }
     };
 
@@ -648,6 +849,13 @@ export default function LiveMarkdownEditor({
 
       e.stopPropagation();
       if (e.isComposing || e.keyCode === 229) return;
+
+      const undoStep = getUndoStep(e);
+      if (undoStep) {
+        e.preventDefault();
+        stepHistory(undoStep);
+        return;
+      }
 
       const wrap = target.closest('[data-md-codeblock="1"]');
       const editor = editorRef.current;
@@ -711,6 +919,13 @@ export default function LiveMarkdownEditor({
     };
 
     const onNativeBeforeInput = (e) => {
+      // Undo from the Edit menu / OS gestures
+      if (e.inputType === "historyUndo" || e.inputType === "historyRedo") {
+        e.preventDefault();
+        e.stopPropagation();
+        stepHistory(e.inputType === "historyRedo" ? "redo" : "undo");
+        return;
+      }
       if (
         performance.now() < suppressEnterUntilRef.current &&
         (e.inputType === "insertLineBreak" ||
@@ -753,7 +968,7 @@ export default function LiveMarkdownEditor({
       root.removeEventListener("keypress", onNativeKeyPress, true);
       root.removeEventListener("keyup", onNativeKeyUp, true);
     };
-  }, [taEl, syncToTextarea, commitAndExit, emitFormats]);
+  }, [taEl, syncToTextarea, commitAndExit, emitFormats, stepHistory, revealCaret]);
 
   const handleInput = useCallback(
     (e) => {
@@ -769,11 +984,16 @@ export default function LiveMarkdownEditor({
         placeCaretIn(editor.firstElementChild, true);
       }
 
-      tryLiveMarkdownRule(editor);
-      syncToTextarea();
+      const ruleApplied = tryLiveMarkdownRule(editor);
+      const inputType = e?.nativeEvent?.inputType || (e?.type === "compositionend" ? "insertText" : "");
+      const isTyping = !ruleApplied && TYPING_INPUT_TYPES.has(inputType);
+      syncToTextarea({
+        historyKey: isTyping ? (inputType.startsWith("delete") ? "delete" : "type") : null,
+      });
       emitFormats();
+      revealCaret();
     },
-    [syncToTextarea, emitFormats]
+    [syncToTextarea, emitFormats, revealCaret]
   );
 
   const handleKeyDown = useCallback(
@@ -799,6 +1019,13 @@ export default function LiveMarkdownEditor({
 
       // Code block textarea keydowns are handled directly by native capture listener
       if (e.target instanceof HTMLTextAreaElement && e.target.getAttribute("data-cb-input") === "1") {
+        return;
+      }
+
+      const undoStep = getUndoStep(e);
+      if (undoStep) {
+        e.preventDefault();
+        stepHistory(undoStep);
         return;
       }
 
@@ -834,7 +1061,15 @@ export default function LiveMarkdownEditor({
 
       const sel = window.getSelection();
       if (!sel || !sel.rangeCount) return;
-      const range = sel.getRangeAt(0);
+      let range = sel.getRangeAt(0);
+
+      if (/^(Arrow|Home$|End$|Page)/.test(e.key)) revealCaret();
+
+      // Enter over a multi-line selection: clear it first, then split at the seam
+      if (e.key === "Enter" && !range.collapsed) {
+        deleteSelection(editor, range);
+        range = sel.getRangeAt(0);
+      }
 
       // 3. Inside a live Markdown table cell
       const cellEl = getClosestCellEl(range.startContainer, editor);
@@ -963,9 +1198,6 @@ export default function LiveMarkdownEditor({
           return;
         }
 
-        if (!range.collapsed) {
-          range.deleteContents();
-        }
         const isEmpty = rawLineText.length === 0;
         const curIndent = parseInt(lineEl.getAttribute("data-indent") || "0", 10) || 0;
 
@@ -1000,6 +1232,7 @@ export default function LiveMarkdownEditor({
         placeCaretIn(caretTarget, true);
         syncToTextarea();
         emitFormats();
+        revealCaret();
         return;
       }
 
@@ -1022,7 +1255,7 @@ export default function LiveMarkdownEditor({
         }
       }
     },
-    [applyAction, commitAndExit, syncToTextarea, emitFormats]
+    [applyAction, commitAndExit, syncToTextarea, emitFormats, stepHistory, revealCaret]
   );
 
   const handleMouseDown = useCallback(
@@ -1088,6 +1321,35 @@ export default function LiveMarkdownEditor({
     [syncToTextarea, emitFormats]
   );
 
+  // Without this the event reaches Excalidraw, which overwrites the clipboard with an
+  // empty `{"type":"excalidraw/clipboard","elements":[]}` payload.
+  const handleCopyCut = useCallback(
+    (e) => {
+      e.stopPropagation();
+      // Code block <textarea> copies natively
+      if (e.target instanceof HTMLTextAreaElement) return;
+      const editor = editorRef.current;
+      const sel = window.getSelection();
+      if (!editor || !sel?.rangeCount) return;
+      const range = sel.getRangeAt(0);
+      if (range.collapsed || !editor.contains(range.commonAncestorContainer)) return;
+      const data = serializeSelection(editor, range);
+      if (!data) return;
+
+      e.preventDefault();
+      e.clipboardData.setData("text/plain", data.plain);
+      e.clipboardData.setData(LIVE_MARKDOWN_MIME, data.markdown);
+      e.clipboardData.setData("text/html", markdownToClipboardHtml(data.markdown));
+
+      if (e.type === "cut") {
+        deleteSelection(editor, range);
+        syncToTextarea();
+        emitFormats();
+      }
+    },
+    [syncToTextarea, emitFormats]
+  );
+
   const handlePaste = useCallback(
     (e) => {
       // Let native textarea inside code block handle plain paste natively (native input listener highlights it!)
@@ -1100,16 +1362,19 @@ export default function LiveMarkdownEditor({
       e.stopPropagation();
       const editor = editorRef.current;
       if (!editor) return;
-      const text = (e.clipboardData?.getData("text/plain") || "").replace(/\r\n?/g, "\n");
+      const text = (
+        e.clipboardData?.getData(LIVE_MARKDOWN_MIME) ||
+        e.clipboardData?.getData("text/plain") ||
+        ""
+      ).replace(/\r\n?/g, "\n");
       if (!text) return;
 
       const sel = window.getSelection();
       if (!sel || !sel.rangeCount) return;
+      if (!sel.isCollapsed) deleteSelection(editor, sel.getRangeAt(0));
       const range = sel.getRangeAt(0);
-      const inCell = Boolean(getClosestCellEl(range.startContainer, editor));
 
-      if (inCell) {
-        range.deleteContents();
+      if (getClosestCellEl(range.startContainer, editor)) {
         const node = document.createTextNode(text.replace(/\n/g, " "));
         range.insertNode(node);
         range.setStartAfter(node);
@@ -1117,63 +1382,17 @@ export default function LiveMarkdownEditor({
         sel.removeAllRanges();
         sel.addRange(range);
       } else {
-        const pastedHtml = markdownToHtml(text, {
+        insertMarkdownAtCaret(editor, text, {
           tableOuterBorder: tableOuterBorderRef.current,
           isZh: isZhRef.current,
         });
-        const curLine = getClosestLineEl(range.startContainer, editor);
-        if (
-          curLine &&
-          curLine.parentElement === editor &&
-          !text.includes("\n")
-        ) {
-          range.deleteContents();
-          const tmp = document.createElement("div");
-          tmp.innerHTML = pastedHtml;
-          const firstLine = tmp.firstElementChild;
-          const frag = document.createDocumentFragment();
-          while (firstLine?.firstChild) frag.appendChild(firstLine.firstChild);
-          const lastInserted = frag.lastChild;
-          range.insertNode(frag);
-          if (lastInserted) {
-            range.setStartAfter(lastInserted);
-            range.collapse(true);
-            sel.removeAllRanges();
-            sel.addRange(range);
-          }
-        } else {
-          const tmp = document.createElement("div");
-          tmp.innerHTML = pastedHtml;
-          const insertedNodes = Array.from(tmp.childNodes);
-          const anchor = curLine && curLine.parentElement === editor ? curLine : null;
-          if (anchor && anchor.textContent.replace(/\u200B/g, "").trim() === "") {
-            for (const n of insertedNodes) editor.insertBefore(n, anchor);
-            editor.removeChild(anchor);
-          } else if (anchor) {
-            let ref = anchor;
-            for (const n of insertedNodes) {
-              ref.insertAdjacentElement("afterend", n);
-              ref = n;
-            }
-          } else {
-            for (const n of insertedNodes) editor.appendChild(n);
-          }
-          renumberOrderedLists(editor);
-          const lastNode = insertedNodes[insertedNodes.length - 1];
-          const isCodeBlock = lastNode?.getAttribute?.("data-md-codeblock") === "1";
-          const targetCell = lastNode?.querySelector?.("td:last-child, th:last-child");
-          if (isCodeBlock) {
-            focusCodeBlockInput(lastNode, true);
-          } else {
-            placeCaretIn(targetCell || lastNode, false);
-          }
-        }
       }
 
       syncToTextarea();
       emitFormats();
+      revealCaret();
     },
-    [syncToTextarea, emitFormats]
+    [syncToTextarea, emitFormats, revealCaret]
   );
 
   if (!taEl || !taEl.parentElement || !nativeMd || readOnly) {
@@ -1219,6 +1438,8 @@ export default function LiveMarkdownEditor({
         onInput={handleInput}
         onKeyDown={handleKeyDown}
         onKeyUp={(e) => e.stopPropagation()}
+        onCopy={handleCopyCut}
+        onCut={handleCopyCut}
         onPaste={handlePaste}
         onCompositionStart={() => {
           composingRef.current = true;

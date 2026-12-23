@@ -722,6 +722,24 @@ export function tryLiveMarkdownRule(rootEl) {
     }
   }
 
+  // "- " already became a bullet by the time "[ ] " is typed: upgrade it to a task
+  if (lineEl && lineEl.getAttribute("data-block") === "bullet") {
+    const preRange = document.createRange();
+    preRange.setStart(lineEl, 0);
+    preRange.setEnd(node, offset);
+    const m = cleanText(preRange.toString()).match(/^\[([ xX]?)\]\s$/);
+    if (m) {
+      preRange.deleteContents();
+      setLineBlockType(lineEl, "task");
+      if (m[1].toLowerCase() === "x") {
+        lineEl.setAttribute("data-checked", "1");
+        lineEl.querySelector(".md-live-check")?.setAttribute("aria-checked", "true");
+      }
+      placeCaretIn(lineEl.querySelector(".md-live-task-body"), true);
+      return true;
+    }
+  }
+
   // 2. Inline pair rules at caret (when user finishes closing delimiter)
   const inlineRules = [
     { re: /\*\*([^\s*](?:[^*]*[^\s*])?)\*\*$/, tag: "strong" },

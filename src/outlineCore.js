@@ -440,6 +440,13 @@ export function createDefaultNoteAnchorSpec({
   };
 }
 
+/** customData for a copy of the note box: same styling, no anchor behaviour. */
+export function withoutNoteAnchor(customData) {
+  const { isNoteAnchor, isPlaceholder, pinned, pinnedX, pinnedY, showBorder, ...rest } =
+    customData || {};
+  return rest;
+}
+
 /**
  * Keeps elements with `customData.pinned === true` anchored at `(pinnedX, pinnedY)`
  * so accidental canvas drags won't displace the starting note box, while infinite
@@ -450,11 +457,19 @@ export function enforcePinnedPositions(elements) {
     return { changed: false, elements };
   }
   let changed = false;
+  const takenPins = new Set();
   const next = elements.map((el) => {
     if (!el || el.isDeleted || !el.customData?.pinned) return el;
     const px = el.customData.pinnedX;
     const py = el.customData.pinnedY;
     if (!Number.isFinite(px) || !Number.isFinite(py)) return el;
+    // A duplicated or pasted note would snap exactly onto the original and look like
+    // nothing happened: let copies be ordinary, movable text.
+    if (takenPins.has(`${px},${py}`)) {
+      changed = true;
+      return { ...el, customData: withoutNoteAnchor(el.customData) };
+    }
+    takenPins.add(`${px},${py}`);
     if (Math.abs((el.x || 0) - px) <= 0.5 && Math.abs((el.y || 0) - py) <= 0.5) {
       return el;
     }

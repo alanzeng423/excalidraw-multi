@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
+  CaptureUpdateAction,
   Excalidraw,
   MainMenu,
   loadFromBlob,
@@ -58,7 +59,7 @@ import { createShareLink } from "./share";
 import { DEFAULT_MARKDOWN, MARKDOWN_LINK } from "./markdown";
 import MarkdownCard from "./MarkdownCard";
 import { TABLE_LINK, createDefaultTable } from "./tableData";
-import TableCard from "./TableCard";
+import TableCard, { requestTableCellEdit } from "./TableCard";
 import TextStylePanel from "./TextStylePanel";
 import {
   ensureCjkFontLoaded,
@@ -75,6 +76,7 @@ import {
   getNativeMarkdownEnabled,
   measureNativeTextBox,
   setNativeMarkdownEnabled,
+  wrapElementText,
 } from "./nativeMarkdown";
 import {
   createBoardAgentClient,
@@ -89,8 +91,11 @@ import AgentBridgeModal from "./AgentBridgeModal";
 import BoardSidebar from "./BoardSidebar";
 import NoteAnchorOverlay from "./NoteAnchorOverlay";
 import {
+  NOTE_PLACEHOLDER_COLOR_DARK,
+  NOTE_PLACEHOLDER_COLOR_LIGHT,
   NOTE_PLACEHOLDER_EN,
   NOTE_PLACEHOLDER_ZH,
+  computeNoteBorderScreenRect,
   createDefaultNoteAnchorSpec,
   enforcePinnedPositions,
   extractBoardOutline,
@@ -104,6 +109,14 @@ import {
   toggleFrameHiddenInScene,
 } from "./presentationCore";
 import { extractBoardSearchDoc } from "./searchCore";
+import {
+  BOARD_ELEMENTS_MIME,
+  buildElementsPayload,
+  findFreeY,
+  getCopyableTextElements,
+  joinElementsText,
+} from "./canvasClipboard";
+import { getAutoWrapCap, planAutoWrap, shouldPasteAsSingleText } from "./textAutoWrap";
 import PresentationOverlay from "./PresentationOverlay";
 import PdfExportModal from "./PdfExportModal";
 import GlobalSearchModal from "./GlobalSearchModal";
@@ -1271,6 +1284,25 @@ function BoardCanvas({ id }) {
                 },
               };
             }
+          } else if (
+            // Emptied again while editing: back to being a hint, not real content
+            el &&
+            !el.isDeleted &&
+            el.type === "text" &&
+            el.customData?.isNoteAnchor
+          ) {
+            const raw = (el.originalText ?? el.text ?? "").trim();
+            if (raw === NOTE_PLACEHOLDER_ZH || raw === NOTE_PLACEHOLDER_EN) {
+              promoted = true;
+              return {
+                ...el,
+                strokeColor:
+                  appState?.theme === "dark"
+                    ? NOTE_PLACEHOLDER_COLOR_DARK
+                    : NOTE_PLACEHOLDER_COLOR_LIGHT,
+                customData: { ...el.customData, isPlaceholder: true },
+              };
+            }
           }
           return el;
         });
@@ -1617,14 +1649,24 @@ function BoardCanvas({ id }) {
     const cardH = 156;
     const centerX = -appState.scrollX + appState.width / (2 * zoom);
     const centerY = -appState.scrollY + appState.height / (2 * zoom);
+    const cardX = Math.round(centerX - cardW / 2);
+    // Land below whatever is already there instead of on top of it
+    const cardY = Math.round(
+      findFreeY(
+        { x: cardX, y: centerY - cardH / 2, width: cardW, height: cardH },
+        api.getSceneElements().filter((el) => el.type !== "frame" && el.type !== "magicframe")
+      )
+    );
+    const viewBottom = -appState.scrollY + appState.height / zoom - 88 / zoom;
+    const overflowY = Math.max(0, cardY + cardH - viewBottom);
 
     const [card] = restoreElements(
       [
         {
           type: "embeddable",
           id: `tbl_${newId()}`,
-          x: Math.round(centerX - cardW / 2),
-          y: Math.round(centerY - cardH / 2),
+          x: cardX,
+          y: cardY,
           width: cardW,
           height: cardH,
           link: TABLE_LINK,
@@ -1650,8 +1692,10 @@ function BoardCanvas({ id }) {
       appState: {
         selectedElementIds: { [card.id]: true },
         activeEmbeddable: { element: card, state: "active" },
+        ...(overflowY > 0 ? { scrollY: appState.scrollY - overflowY } : {}),
       },
     });
+    requestTableCellEdit(card.id, 0, 0);
   }, [api, langCode]);
 
   const handleUpdateTable = useCallback(
@@ -2423,6 +2467,249 @@ function BoardCanvas({ id }) {
     });
   }, [api, noteAnchorState?.id]);
 
+  // The whole note frame is a typing target, not just the line of text inside it
+  useEffect(() => {
+    if (!api) return;
+    const onDblClick = (e) => {
+      if (!e.isTrusted || readOnlyRef.current || presentingRef.current) return;
+      if (!(e.target instanceof HTMLCanvasElement) || e.ctrlKey || e.metaKey) return;
+      const appState = api.getAppState();
+      if (appState.activeTool?.type !== "selection" || appState.multiElement) return;
+      const elements = api.getSceneElements();
+      const note = elements.find((el) => el.type === "text" && el.customData?.isNoteAnchor);
+      if (!note || note.locked || Math.abs(note.angle || 0) > 0.001) return;
+      if (!isNoteAnchorBorderVisible(note)) return;
+
+      const zoom = appState.zoom?.value || 1;
+      const { scrollX, scrollY } = appState;
+      const localX = e.clientX - appState.offsetLeft;
+      const localY = e.clientY - appState.offsetTop;
+      const rect = computeNoteBorderScreenRect(note, { scrollX, scrollY, zoom });
+      const inFrame =
+        localX >= rect.left &&
+        localX <= rect.left + rect.width &&
+        localY >= rect.top &&
+        localY <= rect.top + rect.height;
+      if (!inFrame) return;
+      const sx = localX / zoom - scrollX;
+      const sy = localY / zoom - scrollY;
+      const covers = (el) =>
+        sx >= el.x && sx <= el.x + el.width && sy >= el.y && sy <= el.y + el.height;
+      // Clicks on the text itself, or on something drawn over the frame, keep native behaviour
+      if (elements.some((el) => el.type !== "frame" && covers(el))) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      const inset = Math.min(6, note.height / 2);
+      e.target.dispatchEvent(
+        new MouseEvent("dblclick", {
+          bubbles: true,
+          cancelable: true,
+          detail: 2,
+          clientX: (note.x + inset + scrollX) * zoom + appState.offsetLeft,
+          clientY: (note.y + inset + scrollY) * zoom + appState.offsetTop,
+        })
+      );
+    };
+    window.addEventListener("dblclick", onDblClick, true);
+    return () => window.removeEventListener("dblclick", onDblClick, true);
+  }, [api]);
+
+  // Copying text boxes gives other apps their text rather than Excalidraw's JSON
+  useEffect(() => {
+    if (!api) return;
+    const isTypingTarget = (el) =>
+      el instanceof HTMLElement &&
+      (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+    const isCanvasFocused = (e) => {
+      const active = document.activeElement;
+      return (
+        Boolean(active?.closest?.(".excalidraw")) &&
+        !isTypingTarget(active) &&
+        !isTypingTarget(e.target)
+      );
+    };
+
+    const onCopyCut = (e) => {
+      if (!e.isTrusted || !e.clipboardData || !isCanvasFocused(e)) return;
+      if (!window.getSelection()?.isCollapsed) return;
+      if (e.type === "cut" && readOnlyRef.current) return;
+      const selected = getCopyableTextElements(api.getSceneElements(), api.getAppState());
+      if (!selected) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      e.clipboardData.setData("text/plain", joinElementsText(selected));
+      e.clipboardData.setData(BOARD_ELEMENTS_MIME, buildElementsPayload(selected));
+      if (e.type === "cut") {
+        const ids = new Set(selected.map((el) => el.id));
+        api.updateScene({
+          elements: api.getSceneElementsIncludingDeleted().map((el) =>
+            ids.has(el.id)
+              ? {
+                  ...el,
+                  isDeleted: true,
+                  version: (el.version || 0) + 1,
+                  versionNonce: Math.floor(Math.random() * 2147483647),
+                  updated: Date.now(),
+                }
+              : el
+          ),
+          appState: { selectedElementIds: {} },
+          captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+        });
+      }
+    };
+
+    // Hand our private flavour back to Excalidraw in the shape it expects
+    const onPaste = (e) => {
+      if (!e.isTrusted || !isCanvasFocused(e)) return;
+      const payload = e.clipboardData?.getData(BOARD_ELEMENTS_MIME);
+      if (!payload) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const data = new DataTransfer();
+      data.setData("text/plain", payload);
+      e.target.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true })
+      );
+    };
+
+    // Excalidraw cuts on keydown, before the browser's cut event; let that event reach us
+    const onCutKey = (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "x") return;
+      if (!e.isTrusted || readOnlyRef.current || !isCanvasFocused(e)) return;
+      if (getCopyableTextElements(api.getSceneElements(), api.getAppState())) {
+        e.stopImmediatePropagation();
+      }
+    };
+
+    window.addEventListener("keydown", onCutKey, true);
+    window.addEventListener("copy", onCopyCut, true);
+    window.addEventListener("cut", onCopyCut, true);
+    window.addEventListener("paste", onPaste, true);
+    return () => {
+      window.removeEventListener("keydown", onCutKey, true);
+      window.removeEventListener("copy", onCopyCut, true);
+      window.removeEventListener("cut", onCopyCut, true);
+      window.removeEventListener("paste", onPaste, true);
+    };
+  }, [api]);
+
+  // Track the pointer so pasted text lands where the user is looking
+  const lastPointerRef = useRef(null);
+  useEffect(() => {
+    const onMove = (e) => {
+      lastPointerRef.current = { x: e.clientX, y: e.clientY };
+    };
+    window.addEventListener("pointermove", onMove, { capture: true, passive: true });
+    return () => window.removeEventListener("pointermove", onMove, true);
+  }, []);
+
+  // Multi-line text becomes one text box (Excalidraw makes one element per line,
+  // which breaks Markdown tables, code blocks and lists apart)
+  const handleCanvasPaste = useCallback(
+    (data) => {
+      if (!api || readOnlyRef.current || !getNativeMarkdownEnabled()) return true;
+      if (!shouldPasteAsSingleText(data)) return true;
+
+      const text = data.text.replace(/\r\n?/g, "\n").replace(/^\n+|\s+$/g, "");
+      const appState = api.getAppState();
+      const zoom = appState.zoom?.value || 1;
+      const all = api.getSceneElementsIncludingDeleted();
+      const pointer = lastPointerRef.current;
+      const localX = pointer ? pointer.x - appState.offsetLeft : appState.width / 2;
+      const localY = pointer ? pointer.y - appState.offsetTop : appState.height / 2;
+
+      // Over (or with) the untouched note box: fill it rather than cover its hint
+      const starter = all.find(
+        (el) => !el.isDeleted && el.type === "text" && el.customData?.isPlaceholder
+      );
+      const rect = starter
+        ? computeNoteBorderScreenRect(starter, {
+            scrollX: appState.scrollX,
+            scrollY: appState.scrollY,
+            zoom,
+          })
+        : null;
+      const fillsStarter =
+        rect &&
+        (appState.selectedElementIds?.[starter.id] ||
+          (localX >= rect.left &&
+            localX <= rect.left + rect.width &&
+            localY >= rect.top &&
+            localY <= rect.top + rect.height));
+
+      let base;
+      if (fillsStarter) {
+        base = {
+          ...starter,
+          strokeColor: "#1e1e1e",
+          customData: { ...starter.customData, isPlaceholder: false },
+        };
+      } else {
+        [base] = restoreElements(
+          [
+            {
+              type: "text",
+              id: `txt_${newId()}`,
+              x: localX / zoom - appState.scrollX,
+              y: localY / zoom - appState.scrollY,
+              width: 10,
+              height: 10,
+              text,
+              originalText: text,
+              fontSize: appState.currentItemFontSize || 20,
+              fontFamily: appState.currentItemFontFamily || getDefaultLatinFontFamily(),
+              textAlign: "left",
+              verticalAlign: "top",
+              lineHeight: 1.25,
+              strokeColor: appState.currentItemStrokeColor || "#1e1e1e",
+              opacity: appState.currentItemOpacity ?? 100,
+              autoResize: true,
+              customData: { cjkFont: getDefaultCjkFontId() },
+            },
+          ],
+          null
+        );
+      }
+      if (!base) return true;
+
+      const fontFamilyStr = getElementFontFamilyStr(base);
+      const measureBox = (t) =>
+        measureNativeTextBox(t, base.fontSize || 20, fontFamilyStr, base.lineHeight || 1.25);
+      const cap = getAutoWrapCap({
+        fontSize: base.fontSize,
+        x: base.x,
+        scrollX: appState.scrollX,
+        zoom,
+        viewportWidth: appState.width,
+      });
+      const plan = planAutoWrap(base, text, { cap, measure: (t) => measureBox(t).width });
+      const displayText = plan ? wrapElementText(base, text, plan.width, fontFamilyStr) : text;
+      const size = measureBox(displayText);
+      const element = {
+        ...base,
+        ...(plan || {}),
+        text: displayText,
+        originalText: text,
+        width: plan ? plan.width : size.width,
+        height: size.height,
+        version: (base.version || 0) + 1,
+        versionNonce: Math.floor(Math.random() * 2147483647),
+        updated: Date.now(),
+      };
+      api.updateScene({
+        elements: fillsStarter
+          ? all.map((el) => (el.id === element.id ? element : el))
+          : [...all, element],
+        appState: { selectedElementIds: { [element.id]: true } },
+        captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+      });
+      return false;
+    },
+    [api]
+  );
+
   const isZh = langCode === "zh-CN";
   const libraryReturnUrl =
     typeof window !== "undefined"
@@ -2782,6 +3069,8 @@ function BoardCanvas({ id }) {
         excalidrawAPI={setApi}
         initialData={initialData}
         onChange={handleChange}
+        onPaste={handleCanvasPaste}
+        autoFocus
         langCode={langCode}
         libraryReturnUrl={libraryReturnUrl}
         viewModeEnabled={readOnly || presenting || undefined}

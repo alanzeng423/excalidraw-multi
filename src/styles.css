@@ -4664,9 +4664,16 @@ body.is-marquee-selecting * {
   caret-color: transparent !important;
 }
 
+/* `hidden` still lets the browser scroll these to reveal a caret, which used to push the
+   whole toolbar off screen while typing; the editor pans the canvas instead. */
+.excalidraw.excalidraw-container {
+  overflow: clip;
+}
+
 .md-live-editor-root {
   position: absolute;
-  z-index: calc(var(--zIndex-wysiwyg, 10) + 1);
+  /* Same layer as Excalidraw's own editor: above the canvas, below the toolbar */
+  z-index: var(--zIndex-wysiwyg, 3);
   pointer-events: auto;
   box-sizing: content-box;
   margin: 0;

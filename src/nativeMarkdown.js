@@ -2650,6 +2650,16 @@ export function measureNativeTextBox(text, fontSize, fontFamilyStr, lineHeight) 
   return { width: Math.max(width, fontSize * 0.5), height };
 }
 
+/** Wraps text exactly the way the patched Excalidraw does for fixed-width boxes. */
+export function wrapElementText(element, text, maxWidth, fontFamilyStr) {
+  return wrapMarkdownText(
+    getMeasureCtx(),
+    text,
+    `${element.fontSize || 20}px ${fontFamilyStr}`,
+    maxWidth
+  );
+}
+
 export function getNativeMarkdownEnabled() {
   return Boolean(globalThis.__EXCALIDRAW_MD__?.enabled);
 }
