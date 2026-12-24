@@ -1,8 +1,10 @@
 import {
   HIGHLIGHT_COLOR_PALETTE,
   TEXT_COLOR_PALETTE,
+  balanceWrappedLines,
   formatOrderedMarker,
   getOrderedPrefixEm,
+  measureOrderedMarker,
   parseMarkdownBlocks,
   resolveHighlightColor,
   resolveTextColor,
@@ -172,12 +174,29 @@ export function createBlankLiveTableHtml(opts = {}) {
 export const MAX_LIST_INDENT = 6;
 export const LIST_BLOCK_KINDS = new Set(["bullet", "ordered", "task"]);
 
+/** Marker width in em, measured in the line's own font so it matches the canvas. */
+function getOrderPadEm(lineEl, label, font = null) {
+  let { fontSize, fontFamily } = font || {};
+  if (!font && lineEl.isConnected) ({ fontSize, fontFamily } = getComputedStyle(lineEl));
+  const px = parseFloat(fontSize);
+  if (!px || !fontFamily) return getOrderedPrefixEm(label);
+  return Number((measureOrderedMarker(label, px, fontFamily) / px).toFixed(4));
+}
+
+/** Re-measures every ordered marker; needed after hydrating HTML or changing the font. */
+export function syncOrderPads(rootEl, font = null) {
+  for (const lineEl of rootEl?.querySelectorAll(".md-live-ordered") || []) {
+    const pad = getOrderPadEm(lineEl, lineEl.getAttribute("data-order-label") || "1.", font);
+    lineEl.style.setProperty("--md-order-pad", `${pad}em`);
+  }
+}
+
 export function syncOrderedLineAttrs(lineEl, orderNum, indent) {
   if (!lineEl) return;
   const num = Math.max(1, parseInt(orderNum, 10) || 1);
   const lvl = Math.max(0, Math.min(MAX_LIST_INDENT, parseInt(indent, 10) || 0));
   const label = formatOrderedMarker(num, lvl);
-  const padEm = getOrderedPrefixEm(label);
+  const padEm = getOrderPadEm(lineEl, label);
   lineEl.setAttribute("data-order", String(num));
   lineEl.setAttribute("data-order-label", label);
   lineEl.style.setProperty("--md-order-pad", `${padEm}em`);
@@ -294,7 +313,8 @@ export function markdownToHtml(markdown, { tableOuterBorder = true, isZh = true,
     return `<div class="md-live-line" data-block="normal"><br></div>`;
   }
   const lines = raw.split("\n");
-  const blocks = parseMarkdownBlocks(lines);
+  // Color tags may span several lines; close and reopen them exactly like the canvas does
+  const blocks = parseMarkdownBlocks(balanceWrappedLines(lines, lines.map(() => true)));
   const parts = [];
   for (const block of blocks) {
     if (block.type === "codeblock" && allowTables) {

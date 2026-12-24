@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import rough from "roughjs";
 import { getElementFontFamilyStr } from "./cjkFonts";
-import { formatOrderedMarker, parseMarkdownLine } from "./nativeMarkdown";
 import {
   applyDomRichAction,
   domToMarkdown,
@@ -9,6 +8,7 @@ import {
   markdownToHtml,
   placeCaretIn,
   setLineBlockType,
+  syncOrderPads,
   tryLiveMarkdownRule,
 } from "./richMarkdownDom";
 import {
@@ -28,100 +28,68 @@ import {
   splitCells,
 } from "./tableData";
 
-function toggleCellTaskAtLine(rawText, lineIdx) {
-  const lines = String(rawText ?? "").replace(/\r\n?/g, "\n").split("\n");
-  if (lineIdx < 0 || lineIdx >= lines.length) return rawText;
-  lines[lineIdx] = lines[lineIdx].replace(
-    /^(\s*[-*+]\s+\[)([ xX])(\]\s+)/,
-    (_, pre, mark, post) => `${pre}${mark === " " ? "x" : " "}${post}`
-  );
-  return lines.join("\n");
+/** Flips the n-th checkbox of a cell, counting only the ones that are rendered. */
+function toggleNthTask(rawText, taskIdx) {
+  let seen = -1;
+  let inFence = false;
+  return String(rawText ?? "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => {
+      if (/^\s*```/.test(line)) inFence = !inFence;
+      const task = inFence ? null : line.match(/^(\s*[-*+]\s+\[)([ xX])(\]\s+.*)$/);
+      if (!task) return line;
+      seen += 1;
+      return seen === taskIdx ? `${task[1]}${task[2] === " " ? "x" : " "}${task[3]}` : line;
+    })
+    .join("\n");
 }
 
+/** Same HTML as the cell editor, so a cell looks identical before, during and after editing. */
 function CellMarkdown({ text, readOnly, onToggleTask }) {
+  const viewRef = useRef(null);
   const raw = String(text ?? "");
+  const html = useMemo(() => markdownToHtml(raw, { allowTables: false }), [raw]);
+
+  useLayoutEffect(() => {
+    syncOrderPads(viewRef.current);
+    for (const check of viewRef.current?.querySelectorAll('[data-md-check="1"]') || []) {
+      if (readOnly) check.removeAttribute("tabindex");
+      else check.setAttribute("tabindex", "0");
+    }
+  });
+
   if (!raw) return <div className="tbl-cell-view">&nbsp;</div>;
-  const lines = raw.replace(/\r\n?/g, "\n").split("\n");
+
+  const taskIndexOf = (target) => {
+    const check = target instanceof Element ? target.closest('[data-md-check="1"]') : null;
+    if (!check) return -1;
+    return Array.from(viewRef.current.querySelectorAll('[data-md-check="1"]')).indexOf(check);
+  };
 
   return (
-    <div className="tbl-cell-view">
-      {lines.map((rawLine, li) => {
-        const parsed = parseMarkdownLine(rawLine);
-        const cls = [
-          "tbl-md-line",
-          parsed.kind === "heading" ? `tbl-md-h${parsed.level}` : "",
-          parsed.prefixType === "quote" ? "tbl-md-quote" : "",
-          parsed.prefixType === "bullet" ? "tbl-md-bullet" : "",
-          parsed.prefixType === "ordered" ? "tbl-md-ordered" : "",
-          parsed.prefixType === "task-checked" || parsed.prefixType === "task-unchecked"
-            ? "tbl-md-task"
-            : "",
-        ]
-          .filter(Boolean)
-          .join(" ");
-
-        return (
-          <div
-            key={li}
-            className={cls}
-            style={
-              parsed.indent
-                ? { paddingLeft: `${parsed.indent * 12}px` }
-                : undefined
-            }
-          >
-            {parsed.prefixType === "bullet" && (
-              <span className="tbl-md-bullet-dot" aria-hidden="true">•</span>
-            )}
-            {parsed.prefixType === "ordered" && (
-              <span className="tbl-md-ordered-num" aria-hidden="true">
-                {formatOrderedMarker(parsed.orderNum, parsed.indent)}
-              </span>
-            )}
-            {(parsed.prefixType === "task-unchecked" ||
-              parsed.prefixType === "task-checked") && (
-              <input
-                type="checkbox"
-                className="tbl-md-checkbox"
-                checked={parsed.prefixType === "task-checked"}
-                readOnly={readOnly}
-                onMouseDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (!readOnly) onToggleTask?.(li);
-                }}
-                onChange={() => {}}
-              />
-            )}
-            <span className="tbl-md-spans">
-              {parsed.spans.length === 0 ? (
-                "\u00A0"
-              ) : (
-                parsed.spans.map((span, si) => {
-                  const style = {};
-                  if (span.color) style.color = span.color;
-                  if (span.highlight) style.backgroundColor = span.highlight;
-                  const sCls = [
-                    span.bold && !span.code ? "tbl-s-bold" : "",
-                    span.italic && !span.code ? "tbl-s-italic" : "",
-                    span.strike ? "tbl-s-strike" : "",
-                    span.code ? "tbl-s-code" : "",
-                    span.highlight ? "tbl-s-hl" : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ");
-                  return (
-                    <span key={si} className={sCls || undefined} style={style}>
-                      {span.text}
-                    </span>
-                  );
-                })
-              )}
-            </span>
-          </div>
-        );
-      })}
-    </div>
+    <div
+      ref={viewRef}
+      className="tbl-cell-view"
+      onMouseDown={(e) => {
+        if (taskIndexOf(e.target) >= 0) e.stopPropagation();
+      }}
+      onClick={(e) => {
+        const idx = taskIndexOf(e.target);
+        if (idx < 0) return;
+        e.stopPropagation();
+        if (!readOnly) onToggleTask?.(idx);
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== " " || readOnly) return;
+        const idx = taskIndexOf(e.target);
+        if (idx < 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onToggleTask?.(idx);
+      }}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
   );
 }
 
@@ -398,6 +366,7 @@ export default function TableCard({
     }
     const curText = table.rows[editingCell.r]?.[editingCell.c]?.text ?? "";
     el.innerHTML = markdownToHtml(curText, { allowTables: false });
+    syncOrderPads(el);
     el.focus({ preventScroll: true });
     const lastLine = el.querySelector(":scope > .md-live-line:last-of-type");
     const target =
@@ -1145,13 +1114,11 @@ export default function TableCard({
                             <CellMarkdown
                               text={cell.text}
                               readOnly={readOnly || !isActive}
-                              onToggleTask={(lineIdx) => {
-                                const nextText = toggleCellTaskAtLine(
-                                  cell.text,
-                                  lineIdx
-                                );
-                                updateCell(ri, ci, { text: nextText });
-                              }}
+                              onToggleTask={(taskIdx) =>
+                                updateCell(ri, ci, {
+                                  text: toggleNthTask(cell.text, taskIdx),
+                                })
+                              }
                             />
                           )}
 

@@ -20,6 +20,7 @@ import {
   renderCodePreHtml,
   renumberOrderedLists,
   setLineBlockType,
+  syncOrderPads,
   syncOrderedLineAttrs,
   tryLiveMarkdownRule,
 } from "./richMarkdownDom";
@@ -38,8 +39,8 @@ import { getElementFontFamilyStr } from "./cjkFonts";
 import { renderMarkdownHtml } from "./markdown";
 import { measureNativeTextBox } from "./nativeMarkdown";
 import { getAutoWrapCap, planAutoWrap } from "./textAutoWrap";
+import { getBoundTextArea } from "./textRefit";
 
-const BOUND_TEXT_PADDING = 5;
 // Keep the caret clear of the floating toolbar (top) and zoom controls (bottom)
 const CARET_SAFE_INSET = { top: 76, right: 28, bottom: 76, left: 20 };
 const TYPING_INPUT_TYPES = new Set([
@@ -89,35 +90,6 @@ function getEditingElement(api) {
   if (!id) return null;
   const elements = api.getSceneElementsIncludingDeleted();
   return elements.find((el) => el.id === id && !el.isDeleted) || null;
-}
-
-function getBoundContainerInnerHorizontal(container, textEl) {
-  if (!container) return null;
-  const w = Math.abs(container.width || 0);
-  if (container.type === "arrow" || container.type === "line") {
-    const maxWidth = Math.max(0.7 * w, (textEl?.fontSize || 20) * 11);
-    return { kind: "linear", maxWidth };
-  }
-  if (container.type === "ellipse") {
-    const innerLeft =
-      container.x + BOUND_TEXT_PADDING + (w / 2) * (1 - Math.SQRT2 / 2);
-    const maxWidth = Math.max(
-      16,
-      Math.round((w / 2) * Math.SQRT2) - BOUND_TEXT_PADDING * 2
-    );
-    return { kind: "shape", innerLeft, maxWidth };
-  }
-  if (container.type === "diamond") {
-    const innerLeft = container.x + BOUND_TEXT_PADDING + w / 4;
-    const maxWidth = Math.max(
-      16,
-      Math.round(w / 2) - BOUND_TEXT_PADDING * 2
-    );
-    return { kind: "shape", innerLeft, maxWidth };
-  }
-  const innerLeft = container.x + BOUND_TEXT_PADDING;
-  const maxWidth = Math.max(16, w - BOUND_TEXT_PADDING * 2);
-  return { kind: "shape", innerLeft, maxWidth };
 }
 
 /** "undo" / "redo" for the platform's shortcut, else null */
@@ -339,7 +311,7 @@ export default function LiveMarkdownEditor({
       transform = Math.abs(zoom - 1) < 1e-4 ? "none" : `scale(${zoom})`;
 
       if (isBound && container) {
-        const boxInfo = getBoundContainerInnerHorizontal(container, editingEl);
+        const boxInfo = getBoundTextArea(container, editingEl);
         if (boxInfo?.kind === "shape") {
           const effectiveW = Math.max(boxInfo.maxWidth, parsedTaW, editingEl?.width || 0);
           left = `${(boxInfo.innerLeft + scrollX) * zoom}px`;
@@ -578,6 +550,7 @@ export default function LiveMarkdownEditor({
         tableOuterBorder: tableOuterBorderRef.current,
         isZh: isZhRef.current,
       });
+      syncOrderPads(editor, taEl.style);
       hydratedTaRef.current = taEl;
 
       const singleChild = editor.children.length === 1 ? editor.firstElementChild : null;
@@ -633,6 +606,16 @@ export default function LiveMarkdownEditor({
       }
     };
   }, [taEl, computeMirrorStyle, emitFormats]);
+
+  // Markers get wider or narrower with the font picked in the panel or once it has loaded
+  const mirrorFont = mirrorStyle?.fontFamily;
+  useEffect(() => {
+    if (!mirrorFont) return;
+    const sync = () => syncOrderPads(editorRef.current);
+    sync();
+    document.fonts?.addEventListener?.("loadingdone", sync);
+    return () => document.fonts?.removeEventListener?.("loadingdone", sync);
+  }, [mirrorFont]);
 
   // Keep savedRange & last non-collapsed range updated on selectionchange inside editor
   useEffect(() => {
@@ -1414,6 +1397,7 @@ export default function LiveMarkdownEditor({
         fontFamily: effectiveStyle.fontFamily,
         fontSize: effectiveStyle.fontSize,
         lineHeight: effectiveStyle.lineHeight,
+        "--md-line-height": effectiveStyle.lineHeight,
         textAlign: effectiveStyle.textAlign,
         color: effectiveStyle.color,
         opacity: effectiveStyle.opacity,
@@ -1428,6 +1412,7 @@ export default function LiveMarkdownEditor({
       <div
         ref={editorRef}
         className="md-live-editor"
+        data-align={effectiveStyle.textAlign}
         contentEditable
         suppressContentEditableWarning
         spellCheck={false}

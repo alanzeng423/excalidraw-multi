@@ -4315,6 +4315,8 @@ body.is-marquee-selecting * {
 }
 
 .native-table-card.is-dark {
+  --md-accent: #a8a5ff;
+  --md-code-bg: rgba(168, 165, 255, 0.2);
   color: #e6e6ee;
 }
 
@@ -4439,95 +4441,6 @@ body.is-marquee-selecting * {
 
 .tbl-cell-view {
   min-height: 20px;
-}
-
-.tbl-md-line {
-  min-height: 1.45em;
-  white-space: pre-wrap;
-}
-
-.tbl-md-h1 {
-  font-size: 1.24em;
-  font-weight: 700;
-}
-
-.tbl-md-h2 {
-  font-size: 1.12em;
-  font-weight: 700;
-}
-
-.tbl-md-h3 {
-  font-size: 1.05em;
-  font-weight: 700;
-}
-
-.tbl-md-quote {
-  border-left: 2.5px solid #6965db;
-  padding-left: 7px;
-  opacity: 0.84;
-}
-
-.native-table-card.is-dark .tbl-md-quote {
-  border-left-color: #a8a5ff;
-}
-
-.tbl-md-bullet,
-.tbl-md-ordered,
-.tbl-md-task {
-  display: flex;
-  align-items: flex-start;
-  gap: 5px;
-}
-
-.tbl-md-bullet-dot {
-  flex-shrink: 0;
-  font-weight: 700;
-}
-
-.tbl-md-ordered-num {
-  flex-shrink: 0;
-  min-width: 1.2em;
-}
-
-.tbl-md-checkbox {
-  margin: 3px 0 0;
-  accent-color: #6965db;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.tbl-md-spans {
-  flex: 1;
-  min-width: 0;
-}
-
-.tbl-s-bold {
-  font-weight: 700;
-}
-
-.tbl-s-italic {
-  font-style: italic;
-}
-
-.tbl-s-strike {
-  text-decoration: line-through;
-}
-
-.tbl-s-code {
-  font-family: "Cascadia", ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.88em;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: rgba(105, 101, 219, 0.12);
-}
-
-.native-table-card.is-dark .tbl-s-code {
-  background: rgba(168, 165, 255, 0.2);
-}
-
-.tbl-s-hl {
-  padding: 0 3px;
-  border-radius: 3px;
 }
 
 .tbl-cell-editor {
@@ -4693,57 +4606,89 @@ body.is-marquee-selecting * {
 }
 
 .md-live-line {
-  min-height: 1.25em;
+  /* Safari cuts line heights down to whole pixels, which adds up over many lines */
+  min-height: calc(var(--md-line-height, 1.25) * 1em);
   position: relative;
 }
+
+/* Everything below mirrors drawCanvasText() in nativeMarkdown.js: a text box must not
+   change its look when it goes in or out of edit mode. Change both together. */
 
 .md-live-h1 {
   font-size: 1.38em;
   font-weight: 700;
-  line-height: 1.25;
 }
 
 .md-live-h2 {
   font-size: 1.22em;
   font-weight: 700;
-  line-height: 1.25;
 }
 
 .md-live-h3 {
   font-size: 1.1em;
   font-weight: 700;
-  line-height: 1.25;
 }
 
 .md-live-quote {
-  border-left: 0.14em solid #6965db;
-  padding-left: 0.52em;
-  opacity: 0.82;
+  padding-left: 0.72em;
+  opacity: 0.78;
 }
 
+.md-live-quote::before {
+  content: "";
+  position: absolute;
+  left: 0.08em;
+  top: 0.15em;
+  top: 0.12lh;
+  bottom: 0.15em;
+  bottom: 0.12lh;
+  width: max(2.5px, 0.13em);
+  border-radius: 2px;
+  background: var(--md-accent, #6965db);
+  pointer-events: none;
+}
+
+.md-live-editor[data-align="center"] .md-live-quote,
+.md-live-editor[data-align="right"] .md-live-quote {
+  width: fit-content;
+  margin-left: auto;
+}
+
+.md-live-editor[data-align="center"] .md-live-quote {
+  margin-right: auto;
+}
+
+/* Markers sit in the text flow with zero net width, so they stay next to centered text */
 .md-live-bullet {
   padding-left: calc(var(--md-indent, 0) * 1.15em + 0.9em);
 }
 
 .md-live-bullet::before {
-  content: "•";
-  position: absolute;
-  left: calc(var(--md-indent, 0) * 1.15em + 0.22em);
-  top: 0;
-  font-weight: 700;
+  --md-dot: max(4px, 0.28em);
+  content: "";
+  display: inline-block;
+  width: var(--md-dot);
+  height: var(--md-dot);
+  margin-left: calc(-0.54em - var(--md-dot) / 2);
+  margin-right: calc(0.54em - var(--md-dot) / 2);
+  vertical-align: calc(0.3em - var(--md-dot) / 2);
+  border-radius: 50%;
+  background: currentColor;
   pointer-events: none;
 }
 
 .md-live-bullet[data-indent="1"]::before,
 .md-live-bullet[data-indent="4"]::before {
-  content: "◦";
+  --md-ring: max(1.2px, 0.075em);
+  --md-dot: calc(max(4.2px, 0.294em) + var(--md-ring));
+  background: transparent;
+  box-shadow: inset 0 0 0 var(--md-ring) currentColor;
 }
 
 .md-live-bullet[data-indent="2"]::before,
 .md-live-bullet[data-indent="5"]::before {
-  content: "▪";
-  font-size: 0.78em;
-  top: 0.14em;
+  --md-dot: max(3.5px, 0.245em);
+  border-radius: 0;
 }
 
 .md-live-ordered {
@@ -4752,49 +4697,47 @@ body.is-marquee-selecting * {
 
 .md-live-ordered::before {
   content: attr(data-order-label);
-  position: absolute;
-  left: calc(var(--md-indent, 0) * 1.15em);
-  top: 0;
+  display: inline-block;
+  width: var(--md-order-pad, 1.25em);
+  margin-left: calc(-1 * var(--md-order-pad, 1.25em));
+  text-align: left;
+  white-space: pre;
   pointer-events: none;
 }
 
 .md-live-task {
   display: flex;
   align-items: baseline;
-  gap: 0.4em;
   padding-left: calc(var(--md-indent, 0) * 1.15em);
 }
 
+.md-live-editor[data-align="center"] .md-live-task {
+  justify-content: center;
+}
+
+.md-live-editor[data-align="right"] .md-live-task {
+  justify-content: flex-end;
+}
+
 .md-live-check {
-  display: inline-block;
-  width: 0.74em;
-  height: 0.74em;
-  min-width: 0.74em;
-  border: 1.4px solid currentColor;
-  border-radius: 0.16em;
-  position: relative;
-  top: 0.08em;
-  cursor: pointer;
+  --md-stroke: max(1.2px, 0.08em);
   flex-shrink: 0;
-  box-sizing: border-box;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
+  width: calc(0.74em + var(--md-stroke));
+  height: calc(0.74em + var(--md-stroke));
+  margin-left: calc(0.1em - var(--md-stroke) / 2);
+  margin-right: calc(0.31em - var(--md-stroke) / 2);
+  position: relative;
+  top: calc(0.0888em + var(--md-stroke) / 2);
+  border-radius: calc(0.163em + var(--md-stroke) / 2);
+  box-shadow: inset 0 0 0 var(--md-stroke) currentColor;
+  cursor: pointer;
 }
 
 .md-live-task[data-checked="1"] > .md-live-check {
-  background: #6965db;
-  border-color: #6965db;
-}
-
-.md-live-task[data-checked="1"] > .md-live-check::after {
-  content: "";
-  position: absolute;
-  left: 24%;
-  top: 8%;
-  width: 34%;
-  height: 64%;
-  border: solid #ffffff;
-  border-width: 0 2px 2px 0;
-  transform: rotate(42deg);
+  --md-stroke: 0px;
+  background: var(--md-accent, #6965db)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M22 52L43 73L78 28' fill='none' stroke='%23fff' stroke-width='13.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / 100% 100% no-repeat;
 }
 
 .md-live-task-body {
@@ -4802,17 +4745,34 @@ body.is-marquee-selecting * {
   min-width: 0;
 }
 
+.md-live-editor[data-align="center"] .md-live-task-body,
+.md-live-editor[data-align="right"] .md-live-task-body {
+  flex: 0 1 auto;
+}
+
+/* The canvas strokes bold text twice, a hair apart */
+.md-live-line strong,
+.md-live-h1,
+.md-live-h2,
+.md-live-h3 {
+  text-shadow: max(0.45px, 0.028em) 0 currentColor;
+}
+
 .md-live-code {
   font-family: "Cascadia", ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.88em;
-  padding: 0.04em 0.24em;
-  border-radius: 0.22em;
-  background: rgba(105, 101, 219, 0.12);
+  font-weight: 400;
+  font-style: normal;
+  line-height: 1;
+  text-shadow: none;
+  padding: 0.04em 0.273em;
+  border-radius: 0.25em;
+  background: var(--md-code-bg, rgba(105, 101, 219, 0.12));
 }
 
 .md-live-mark {
   color: inherit;
-  padding: 0.02em 0.12em;
+  padding: 0.02em 0.1em;
   border-radius: 0.18em;
 }
 
@@ -4927,9 +4887,23 @@ body.is-marquee-selecting * {
   -webkit-user-select: text;
 }
 
-.tbl-cell-live-editor .md-live-line {
+.tbl-cell-live-editor .md-live-line,
+.tbl-cell-view .md-live-line {
   min-height: 1.45em;
   white-space: pre-wrap;
+}
+
+/* Cells are compact: headings grow less than in a text box */
+.tbl-cell .md-live-h1 {
+  font-size: 1.24em;
+}
+
+.tbl-cell .md-live-h2 {
+  font-size: 1.12em;
+}
+
+.tbl-cell .md-live-h3 {
+  font-size: 1.05em;
 }
 
 /* ===== Live Syntax-Highlighted Code Blocks (Native Text + Markdown Card) ===== */

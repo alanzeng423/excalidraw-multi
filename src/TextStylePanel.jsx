@@ -17,8 +17,8 @@ import {
   appendMarkdownTableCol,
   appendMarkdownTableRow,
   hasMarkdownTable,
-  measureNativeTextBox,
 } from "./nativeMarkdown";
+import { refitTextElements } from "./textRefit";
 import {
   applyBlockFormat,
   applyFormatToWholeText,
@@ -787,69 +787,11 @@ export default function TextStylePanel({
       }
 
       const targetIds = new Set(targetTextEls.map((el) => el.id));
-      const allElements = api.getSceneElementsIncludingDeleted();
-      const byId = new Map(allElements.map((el) => [el.id, el]));
-      const touchedContainers = new Set();
-
-      const nextElements = allElements.map((el) => {
-        if (!targetIds.has(el.id) || el.isDeleted) return el;
+      const finalElements = refitTextElements(api.getSceneElementsIncludingDeleted(), (el) => {
+        if (!targetIds.has(el.id)) return null;
         unmarkLegacyTextId(el.id);
-        const updatedEl = {
-          ...el,
-          customData: { ...(el.customData || {}), cjkFont: fontId },
-        };
-        const fontFamilyStr = getElementFontFamilyStr(updatedEl);
-        const measured = measureNativeTextBox(
-          updatedEl.text ?? updatedEl.originalText ?? "",
-          updatedEl.fontSize || 20,
-          fontFamilyStr,
-          updatedEl.lineHeight || 1.25
-        );
-
-        const container = el.containerId ? byId.get(el.containerId) : null;
-        let nextX = el.x;
-        let nextY = el.y;
-        let nextW = measured.width;
-        let nextH = measured.height;
-
-        if (container && container.type !== "arrow" && container.type !== "line") {
-          touchedContainers.add(container.id);
-          const pad = 10;
-          nextW = Math.min(measured.width, Math.max(20, container.width - pad * 2));
-          nextX = container.x + (container.width - nextW) / 2;
-          if (el.verticalAlign === "top") nextY = container.y + pad;
-          else if (el.verticalAlign === "bottom") nextY = container.y + container.height - nextH - pad;
-          else nextY = container.y + (container.height - nextH) / 2;
-        } else {
-          if (el.textAlign === "center") nextX = el.x + (el.width - nextW) / 2;
-          else if (el.textAlign === "right") nextX = el.x + (el.width - nextW);
-        }
-
-        return {
-          ...updatedEl,
-          x: nextX,
-          y: nextY,
-          width: nextW,
-          height: nextH,
-          version: (el.version || 0) + 1,
-          versionNonce: Math.floor(Math.random() * 2147483647),
-          updated: Date.now(),
-        };
+        return { ...el, customData: { ...(el.customData || {}), cjkFont: fontId } };
       });
-
-      const finalElements =
-        touchedContainers.size > 0
-          ? nextElements.map((el) =>
-              touchedContainers.has(el.id)
-                ? {
-                    ...el,
-                    version: (el.version || 0) + 1,
-                    versionNonce: Math.floor(Math.random() * 2147483647),
-                    updated: Date.now(),
-                  }
-                : el
-            )
-          : nextElements;
 
       api.updateScene({ elements: finalElements });
 
@@ -966,12 +908,8 @@ export default function TextStylePanel({
 
       const targetIds = new Set(targetTextEls.map((el) => el.id));
       const allElements = api.getSceneElementsIncludingDeleted();
-      const byId = new Map(allElements.map((el) => [el.id, el]));
-      const touchedContainers = new Set();
-      let changed = false;
-
-      const nextElements = allElements.map((el) => {
-        if (!targetIds.has(el.id) || el.isDeleted) return el;
+      const nextElements = refitTextElements(allElements, (el) => {
+        if (!targetIds.has(el.id)) return null;
         const currentRaw = el.originalText ?? el.text ?? "";
         let nextRaw;
         if (action.type === "insert-codeblock") {
@@ -989,67 +927,13 @@ export default function TextStylePanel({
         } else {
           nextRaw = applyFormatToWholeText(currentRaw, action);
         }
-        if (nextRaw === currentRaw) return el;
-
-        changed = true;
-        const fontFamilyStr = getElementFontFamilyStr(el);
-        const measured = measureNativeTextBox(
-          nextRaw,
-          el.fontSize || 20,
-          fontFamilyStr,
-          el.lineHeight || 1.25
-        );
-
-        const container = el.containerId ? byId.get(el.containerId) : null;
-        let nextX = el.x;
-        let nextY = el.y;
-        let nextW = measured.width;
-        let nextH = measured.height;
-
-        if (container && container.type !== "arrow" && container.type !== "line") {
-          touchedContainers.add(container.id);
-          const pad = 10;
-          nextW = Math.min(measured.width, Math.max(20, container.width - pad * 2));
-          nextX = container.x + (container.width - nextW) / 2;
-          if (el.verticalAlign === "top") nextY = container.y + pad;
-          else if (el.verticalAlign === "bottom") nextY = container.y + container.height - nextH - pad;
-          else nextY = container.y + (container.height - nextH) / 2;
-        } else {
-          if (el.textAlign === "center") nextX = el.x + (el.width - nextW) / 2;
-          else if (el.textAlign === "right") nextX = el.x + (el.width - nextW);
-        }
-
-        return {
-          ...el,
-          text: nextRaw,
-          originalText: nextRaw,
-          x: nextX,
-          y: nextY,
-          width: nextW,
-          height: nextH,
-          version: (el.version || 0) + 1,
-          versionNonce: Math.floor(Math.random() * 2147483647),
-          updated: Date.now(),
-        };
+        if (nextRaw === currentRaw) return null;
+        return { ...el, text: nextRaw, originalText: nextRaw };
       });
 
-      if (!changed) return;
+      if (nextElements === allElements) return;
 
-      const finalElements =
-        touchedContainers.size > 0
-          ? nextElements.map((el) =>
-              touchedContainers.has(el.id)
-                ? {
-                    ...el,
-                    version: (el.version || 0) + 1,
-                    versionNonce: Math.floor(Math.random() * 2147483647),
-                    updated: Date.now(),
-                  }
-                : el
-            )
-          : nextElements;
-
-      api.updateScene({ elements: finalElements });
+      api.updateScene({ elements: nextElements });
       refreshActiveState();
       requestAnimationFrame(refreshActiveState);
     },

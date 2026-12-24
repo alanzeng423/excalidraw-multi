@@ -117,6 +117,7 @@ import {
   joinElementsText,
 } from "./canvasClipboard";
 import { getAutoWrapCap, planAutoWrap, shouldPasteAsSingleText } from "./textAutoWrap";
+import { refitTextElements } from "./textRefit";
 import PresentationOverlay from "./PresentationOverlay";
 import PdfExportModal from "./PdfExportModal";
 import GlobalSearchModal from "./GlobalSearchModal";
@@ -1484,57 +1485,9 @@ function BoardCanvas({ id }) {
     setNativeMd(next);
     if (!api) return;
 
-    const elements = api.getSceneElementsIncludingDeleted();
-    const byId = new Map(elements.map((el) => [el.id, el]));
-    const touchedContainers = new Set();
-    for (const el of elements) {
-      if (!el.isDeleted && el.type === "text" && el.containerId) {
-        touchedContainers.add(el.containerId);
-      }
-    }
-
-    const nextElements = elements.map((el) => {
-      if (el.isDeleted) return el;
-      if (el.type === "text") {
-        const fontFamilyStr = getElementFontFamilyStr(el);
-        const measured = measureNativeTextBox(
-          el.text,
-          el.fontSize || 20,
-          fontFamilyStr,
-          el.lineHeight || 1.25
-        );
-        const container = el.containerId ? byId.get(el.containerId) : null;
-        let nextX = el.x;
-        let nextY = el.y;
-        let nextW = measured.width;
-        let nextH = measured.height;
-        if (container && container.type !== "arrow" && container.type !== "line") {
-          const pad = 10;
-          nextW = Math.min(measured.width, Math.max(20, container.width - pad * 2));
-          nextX = container.x + (container.width - nextW) / 2;
-          nextY = container.y + (container.height - nextH) / 2;
-        }
-        return {
-          ...el,
-          x: nextX,
-          y: nextY,
-          width: nextW,
-          height: nextH,
-          version: (el.version || 0) + 1,
-          versionNonce: Math.floor(Math.random() * 2147483647),
-        };
-      }
-      if (touchedContainers.has(el.id)) {
-        return {
-          ...el,
-          version: (el.version || 0) + 1,
-          versionNonce: Math.floor(Math.random() * 2147483647),
-        };
-      }
-      return el;
+    api.updateScene({
+      elements: refitTextElements(api.getSceneElementsIncludingDeleted(), (el) => ({ ...el })),
     });
-
-    api.updateScene({ elements: nextElements });
   }, [api]);
 
   const handleEnsureNativeMd = useCallback(() => {

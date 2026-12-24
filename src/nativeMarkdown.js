@@ -477,14 +477,55 @@ export function parseMarkdownLine(rawLine, inheritedStyle = {}) {
   };
 }
 
+const BLOCK_PREFIX_RE = /^(?:\s*[-*+]\s+(?:\[[ xX]\]\s+)?|\s*\d+\.\s+|#{1,3}\s+|>\s?)/;
+
+/** Guesses which lines begin a paragraph when the unwrapped text is unknown. */
+function inferLineStarts(lines) {
+  return lines.map(
+    (line, i) =>
+      i === 0 || !line.trim() || !lines[i - 1].trim() || BLOCK_PREFIX_RE.test(line)
+  );
+}
+
+/**
+ * Tells, for every displayed line, whether it begins a paragraph of `originalText`
+ * (true) or continues the paragraph above it after wrapping (false). Returns null
+ * when the two texts do not belong together.
+ */
+export function mapLineStarts(lines, originalText) {
+  if (originalText === null || originalText === undefined) return null;
+  const visible = (value) => String(value ?? "").replace(/\s+/g, "");
+  const paragraphs = String(originalText).replace(/\r\n?/g, "\n").split("\n");
+  const starts = [];
+  let li = 0;
+  for (const paragraph of paragraphs) {
+    if (li >= lines.length) return null;
+    const want = visible(paragraph);
+    let got = visible(lines[li]);
+    starts.push(true);
+    li += 1;
+    while (got.length < want.length && li < lines.length) {
+      got += visible(lines[li]);
+      starts.push(false);
+      li += 1;
+    }
+    if (got !== want) return null;
+  }
+  return li === lines.length ? starts : null;
+}
+
 /**
  * When Excalidraw wraps a single paragraph across multiple visual lines (e.g. inside
  * a shape container), an inline tag like `{c:red}long wrapped text{/c}` or `**bold text**`
  * may open on one line and close on a subsequent line. This helper balances those tags
  * per visual line so every wrapped line renders with the intended inline style without
  * producing empty delimiter pairs (such as `****`) or space-padded symmetric markers.
+ *
+ * `starts` marks the lines that begin a paragraph. Markdown markers never reach past
+ * their own paragraph, so `- 2*3` / `- 4*5` stay two plain list items; only the explicit
+ * `{c:..}` / `{bg:..}` tags may span several paragraphs.
  */
-export function balanceWrappedLines(lines) {
+export function balanceWrappedLines(lines, starts = null) {
   if (!Array.isArray(lines) || lines.length <= 1) return lines;
   const joined = lines.join("\n");
   if (
@@ -497,6 +538,7 @@ export function balanceWrappedLines(lines) {
     return lines;
   }
 
+  const lineStarts = starts || inferLineStarts(lines);
   const SYMMETRIC_TOKENS = ["***", "**", "~~", "==", "*"];
   const out = [];
   // Each item: { open, close, tag, symmetric, emitted }
@@ -530,15 +572,27 @@ export function balanceWrappedLines(lines) {
       out.push(raw);
       continue;
     }
+    const isStart = lineStarts[li] !== false;
+    let paraEnd = li + 1;
+    while (paraEnd < lines.length && lineStarts[paraEnd] === false) paraEnd += 1;
+    const restOfPara = lines.slice(li + 1, paraEnd).join("\n");
     const remainingText = lines.slice(li + 1).join("\n");
+
+    if (isStart) {
+      for (let s = openStack.length - 1; s >= 0; s -= 1) {
+        if (openStack[s].symmetric || openStack[s].code) openStack.splice(s, 1);
+      }
+    }
+    const carriedTags = openStack.length > 0;
 
     // Reset per-line emission tracking for carried-over tags
     for (const item of openStack) {
       item.emitted = false;
     }
 
-    let lineBuf = "";
-    let i = 0;
+    // Reopened tags go after the list / heading marker, which must stay at line start
+    let lineBuf = isStart ? raw.match(BLOCK_PREFIX_RE)?.[0] || "" : "";
+    let i = lineBuf.length;
     const len = raw.length;
     while (i < len) {
       // Inside inline code carried over from an earlier line everything is
@@ -570,7 +624,7 @@ export function balanceWrappedLines(lines) {
           continue;
         }
         // Code span that wraps onto a later line
-        if (end === -1 && i + 1 < len && remainingText.includes("`")) {
+        if (end === -1 && i + 1 < len && restOfPara.includes("`")) {
           openStack.push({ open: "`", close: "`", tag: "`", symmetric: false, code: true, emitted: false });
           i += 1;
           continue;
@@ -613,6 +667,7 @@ export function balanceWrappedLines(lines) {
               close: closeTok,
               tag: m[1],
               symmetric: false,
+              tagSpan: true,
               emitted: false,
             });
             i += m[0].length;
@@ -634,7 +689,7 @@ export function balanceWrappedLines(lines) {
           const restOfLine = raw.slice(afterIdx);
           if (
             validStart &&
-            (restOfLine.includes(tok) || remainingText.includes(tok))
+            (restOfLine.includes(tok) || restOfPara.includes(tok))
           ) {
             openStack.push({
               open: tok,
@@ -655,6 +710,13 @@ export function balanceWrappedLines(lines) {
       lineBuf += flushPendingOpens(/\s/.test(ch));
       lineBuf += ch;
       i += 1;
+    }
+
+    // A paragraph that fits on one line needs no balancing at all
+    if (isStart && paraEnd === li + 1 && !carriedTags && openStack.every((it) => !it.tagSpan)) {
+      openStack.length = 0;
+      out.push(raw);
+      continue;
     }
 
     const emittedOpen = openStack.filter((item) => item.emitted);
@@ -710,11 +772,33 @@ export function splitMarkdownTableRow(line) {
   return cells;
 }
 
-export function parseMarkdownBlocks(lines) {
+/** A wrapped line keeps the look and indentation of the paragraph it belongs to. */
+function parseContinuationLine(line, owner, aligned) {
+  const base = aligned && owner ? owner : parseMarkdownLine("");
+  return {
+    ...base,
+    continuation: true,
+    spans: parseInlineSpans(line, base.kind === "heading" ? { bold: true } : {}),
+  };
+}
+
+/**
+ * `starts` (see mapLineStarts) keeps wrapped lines from being read as new list items or
+ * headings. With `aligned: false` they are laid out flush left at the base size.
+ */
+export function parseMarkdownBlocks(lines, starts = null, { aligned = true } = {}) {
   const blocks = [];
+  let owner = null;
   let i = 0;
   while (i < lines.length) {
     const line = String(lines[i] ?? "");
+
+    if (starts?.[i] === false) {
+      if (owner) owner.lineCount += 1;
+      blocks.push({ type: "line", parsed: parseContinuationLine(line, owner?.parsed, aligned) });
+      i += 1;
+      continue;
+    }
 
     // Fenced code block: ```lang ... ```
     const fenceOpen = line.match(/^\s*```([^\s`]*)\s*$/);
@@ -782,7 +866,8 @@ export function parseMarkdownBlocks(lines) {
       continue;
     }
 
-    blocks.push({ type: "line", parsed: parseMarkdownLine(line) });
+    owner = { type: "line", parsed: parseMarkdownLine(line), lineCount: 1 };
+    blocks.push(owner);
     i += 1;
   }
   return blocks;
@@ -1016,12 +1101,19 @@ export function getOrderedPrefixEm(label) {
   return Math.max(1.25, Number((w + 0.34).toFixed(2)));
 }
 
+function measureOrderedMarkerWidth(ctx, label, fontSize, fontFamily) {
+  ctx.font = buildCtxFont(fontSize, fontFamily, {});
+  return Math.max(fontSize * 1.25, ctx.measureText(label).width + fontSize * 0.34);
+}
+
+/** Width the canvas reserves for an ordered marker, so the editor can use the same one. */
+export function measureOrderedMarker(label, fontSize, fontFamily) {
+  return measureOrderedMarkerWidth(getMeasureCtx(), label, fontSize, fontFamily);
+}
+
 function getOrderedPrefixWidth(parsed, fontSize, ctx, fontFamily) {
   const label = formatOrderedMarker(parsed.orderNum, parsed.indent);
-  if (ctx && fontFamily) {
-    ctx.font = buildCtxFont(fontSize, fontFamily, {});
-    return Math.max(fontSize * 1.25, ctx.measureText(label).width + fontSize * 0.34);
-  }
+  if (ctx && fontFamily) return measureOrderedMarkerWidth(ctx, label, fontSize, fontFamily);
   return fontSize * getOrderedPrefixEm(label);
 }
 
@@ -1089,10 +1181,30 @@ export function measureLineWidth(ctx, line, fontStr, isTestEnv) {
   return isTestEnv ? totalWidth * 10 : totalWidth;
 }
 
+// Excalidraw measures the wrapped text without saying what it was wrapped from, so the
+// wrapper remembers its recent results.
+const WRAP_SOURCE_LIMIT = 300;
+const wrapSources = new Map();
+const wrapSourceKey = (lines) => lines.map((line) => line || " ").join("\n");
+
+function rememberWrapSource(lines, originalText) {
+  const key = wrapSourceKey(lines);
+  wrapSources.delete(key);
+  wrapSources.set(key, originalText);
+  if (wrapSources.size > WRAP_SOURCE_LIMIT) {
+    wrapSources.delete(wrapSources.keys().next().value);
+  }
+}
+
+/** Blocks for measuring; text that never went through the wrapper has no wrapped lines. */
+function parseBlocksForMeasure(lines, originalText = wrapSources.get(wrapSourceKey(lines))) {
+  const starts = mapLineStarts(lines, originalText) || lines.map(() => true);
+  return parseMarkdownBlocks(balanceWrappedLines(lines, starts), starts);
+}
+
 export function measureBlockWidth(ctx, lines, fontStr, isTestEnv) {
   const { fontSize, fontFamily } = parseFontString(fontStr);
-  const balanced = balanceWrappedLines(lines);
-  const blocks = parseMarkdownBlocks(balanced);
+  const blocks = parseBlocksForMeasure(lines);
   const baseLinePx = fontSize * 1.25;
   let maxW = 0;
 
@@ -1114,8 +1226,7 @@ export function measureBlockWidth(ctx, lines, fontStr, isTestEnv) {
 
 export function measureBlockHeight(lines, fontSize, lineHeight) {
   const baseLinePx = fontSize * lineHeight;
-  const balanced = balanceWrappedLines(lines);
-  const blocks = parseMarkdownBlocks(balanced);
+  const blocks = parseBlocksForMeasure(lines);
   let total = 0;
   for (const block of blocks) {
     if (block.type === "codeblock") {
@@ -1584,8 +1695,8 @@ export function wrapMarkdownText(ctx, rawText, fontStr, maxWidth, isTestEnv = fa
     let curUnits = [];
     let curW = 0;
 
-    const getAvailWidth = () =>
-      wrappedParaLines.length === 0 ? Math.max(1, maxWidth - prefixW) : maxWidth;
+    // Wrapped lines line up with the text after the marker, as they do while editing
+    const getAvailWidth = () => Math.max(1, maxWidth - prefixW);
 
     const flushLine = () => {
       // Trim trailing whitespace while strictly preserving any closing tags attached to it
@@ -1737,6 +1848,7 @@ export function wrapMarkdownText(ctx, rawText, fontStr, maxWidth, isTestEnv = fa
     outLines.push(...wrappedParaLines);
   }
 
+  if (outLines.length > paragraphs.length) rememberWrapSource(outLines, text);
   return outLines.join("\n");
 }
 
@@ -1788,24 +1900,13 @@ function drawSpansOnCanvas(ctx, spanMetrics, startX, baselineY, fontSize, fontFa
     ctx.fillStyle = inkColor;
     const textX = x + padX;
 
-    if (span.italic && !span.code) {
-      ctx.save();
-      ctx.translate(textX, baselineY);
-      ctx.transform(1, 0, -0.17, 1, 0, 0);
-      ctx.fillText(span.text, 0, 0);
-      if (span.bold) {
-        ctx.fillText(span.text, Math.max(0.45, fontSize * 0.028), 0);
-      }
-      ctx.restore();
-    } else {
-      ctx.fillText(span.text, textX, baselineY);
-      if (span.bold && !span.code) {
-        ctx.fillText(
-          span.text,
-          textX + Math.max(0.45, fontSize * 0.028),
-          baselineY
-        );
-      }
+    ctx.fillText(span.text, textX, baselineY);
+    if (span.bold && !span.code) {
+      ctx.fillText(
+        span.text,
+        textX + Math.max(0.45, fontSize * 0.028),
+        baselineY
+      );
     }
 
     if (span.strike) {
@@ -1822,16 +1923,111 @@ function drawSpansOnCanvas(ctx, spanMetrics, startX, baselineY, fontSize, fontFa
   }
 }
 
+/**
+ * Boxes saved before wrapped lines were aligned with their marker were broken for the
+ * full width, so indenting them now could push text out of the box.
+ */
+function fitsElementBox(ctx, blocks, element, fontFamilyStr, lineHeightPx) {
+  const slack = element.fontSize * 0.3;
+  let checkHeight = false;
+  let height = 0;
+  for (const block of blocks) {
+    if (block.type === "codeblock") {
+      height += measureCodeBlock(null, block, element.fontSize).totalHeight;
+    } else if (block.type === "table") {
+      height += measureMarkdownTable(
+        ctx,
+        block,
+        element.fontSize,
+        fontFamilyStr,
+        lineHeightPx
+      ).totalHeight;
+    } else {
+      const { parsed } = block;
+      height += lineHeightPx * parsed.scale;
+      if (!parsed.continuation) continue;
+      if (parsed.scale !== 1) checkHeight = true;
+      const { prefixWidth, totalWidth } = measureParsedLine(
+        ctx,
+        parsed,
+        element.fontSize,
+        fontFamilyStr
+      );
+      if (
+        (prefixWidth > 0 || parsed.scale !== 1) &&
+        totalWidth > element.width + slack
+      ) {
+        return false;
+      }
+    }
+  }
+  return !checkHeight || height <= element.height + slack;
+}
+
+function layoutElementBlocks(ctx, element, rawLines, fontFamilyStr, lineHeightPx) {
+  const starts = mapLineStarts(rawLines, element.originalText);
+  const lines = balanceWrappedLines(rawLines, starts);
+  const blocks = parseMarkdownBlocks(lines, starts);
+  if (
+    !starts?.includes(false) ||
+    fitsElementBox(ctx, blocks, element, fontFamilyStr, lineHeightPx)
+  ) {
+    return blocks;
+  }
+  return parseMarkdownBlocks(lines, starts, { aligned: false });
+}
+
+function getAlignedStartX(element, contentWidth) {
+  if (element.textAlign === "center") return (element.width - contentWidth) / 2;
+  if (element.textAlign === "right") return element.width - contentWidth;
+  return 0;
+}
+
+/**
+ * Baseline inside a line box, placed the way browsers lay out text: ascent, descent and
+ * the space above the text are whole pixels. Without that, text jumps by up to a pixel
+ * when it goes in or out of edit mode.
+ */
+function getBaselineOffset(ctx, fontSize, lineH, fontFamilyStr, fallback) {
+  ctx.font = buildCtxFont(fontSize, fontFamilyStr, {});
+  const { fontBoundingBoxAscent: ascent, fontBoundingBoxDescent: descent } = ctx.measureText("x");
+  if (!Number.isFinite(ascent) || !Number.isFinite(descent)) return fallback(fontSize, lineH);
+  const up = Math.round(ascent);
+  return up + Math.floor((lineH - up - Math.round(descent)) / 2);
+}
+
+/** One bar for the whole quoted paragraph, including its wrapped lines. */
+function getQuoteBarRect(ctx, element, blocks, index, cursorY, lineH, fontFamilyStr) {
+  const { lineCount = 1 } = blocks[index];
+  let startX = Infinity;
+  for (let i = index; i < index + lineCount; i += 1) {
+    const { totalWidth } = measureParsedLine(
+      ctx,
+      blocks[i].parsed,
+      element.fontSize,
+      fontFamilyStr
+    );
+    startX = Math.min(startX, getAlignedStartX(element, totalWidth));
+  }
+  return {
+    x: startX + element.fontSize * 0.08,
+    y: cursorY + lineH * 0.12,
+    width: Math.max(2.5, element.fontSize * 0.13),
+    height: lineH * (lineCount - 0.24),
+  };
+}
+
+const QUOTE_ALPHA = 0.78;
+
 function drawCanvasText(ctx, element, rawLines, opts) {
   const { fontFamilyStr, lineHeightPx, baselineOffset } = opts;
-  const lines = balanceWrappedLines(rawLines);
-  const blocks = parseMarkdownBlocks(lines);
+  const blocks = layoutElementBlocks(ctx, element, rawLines, fontFamilyStr, lineHeightPx);
   const quoteBarColor = "#6965db";
   const accentFill = "#6965db";
 
   let cursorY = 0;
 
-  for (const block of blocks) {
+  for (const [blockIndex, block] of blocks.entries()) {
     if (block.type === "codeblock") {
       const fontSize = element.fontSize;
       const cm = measureCodeBlock(ctx, block, fontSize);
@@ -2058,33 +2254,36 @@ function drawCanvasText(ctx, element, rawLines, opts) {
     const lineH = lineHeightPx * parsed.scale;
     const { fontSize, prefixWidth, totalWidth, spanMetrics } =
       measureParsedLine(ctx, parsed, element.fontSize, fontFamilyStr);
-    const baselineY = cursorY + baselineOffset(fontSize, lineH);
+    const baselineY =
+      cursorY + getBaselineOffset(ctx, fontSize, lineH, fontFamilyStr, baselineOffset);
 
-    let startX = 0;
-    if (element.textAlign === "center") {
-      startX = (element.width - totalWidth) / 2;
-    } else if (element.textAlign === "right") {
-      startX = element.width - totalWidth;
-    }
+    const startX = getAlignedStartX(element, totalWidth);
+    const marker = parsed.continuation ? null : parsed.prefixType;
 
     ctx.save();
     ctx.textAlign = "left";
     const indentLevel = parsed.indent || 0;
     const indentPx = indentLevel * fontSize * LIST_INDENT_STEP_EM;
 
-    // Draw block prefix decoration
     if (parsed.prefixType === "quote") {
-      ctx.fillStyle = quoteBarColor;
-      drawRoundedRect(
+      ctx.globalAlpha = (ctx.globalAlpha ?? 1) * QUOTE_ALPHA;
+    }
+
+    // Draw block prefix decoration
+    if (marker === "quote") {
+      const bar = getQuoteBarRect(
         ctx,
-        startX + indentPx + fontSize * 0.08,
-        cursorY + lineH * 0.12,
-        Math.max(2.5, fontSize * 0.13),
-        lineH * 0.76,
-        2
+        element,
+        blocks,
+        blockIndex,
+        cursorY,
+        lineH,
+        fontFamilyStr
       );
+      ctx.fillStyle = quoteBarColor;
+      drawRoundedRect(ctx, bar.x, bar.y, bar.width, bar.height, 2);
       ctx.fill();
-    } else if (parsed.prefixType === "bullet") {
+    } else if (marker === "bullet") {
       const cx = startX + indentPx + fontSize * 0.36;
       const cy = baselineY - fontSize * 0.3;
       const r = Math.max(2, fontSize * 0.14);
@@ -2107,7 +2306,7 @@ function drawCanvasText(ctx, element, rawLines, opts) {
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
         ctx.fill();
       }
-    } else if (parsed.prefixType === "ordered") {
+    } else if (marker === "ordered") {
       ctx.font = buildCtxFont(fontSize, fontFamilyStr, {});
       ctx.fillStyle = element.strokeColor;
       ctx.fillText(
@@ -2115,14 +2314,11 @@ function drawCanvasText(ctx, element, rawLines, opts) {
         startX + indentPx,
         baselineY
       );
-    } else if (
-      parsed.prefixType === "task-unchecked" ||
-      parsed.prefixType === "task-checked"
-    ) {
+    } else if (marker === "task-unchecked" || marker === "task-checked") {
       const boxSize = fontSize * 0.74;
       const bx = startX + indentPx + fontSize * 0.1;
       const by = baselineY - boxSize * 0.88;
-      if (parsed.prefixType === "task-checked") {
+      if (marker === "task-checked") {
         ctx.fillStyle = accentFill;
         drawRoundedRect(ctx, bx, by, boxSize, boxSize, boxSize * 0.22);
         ctx.fill();
@@ -2141,10 +2337,6 @@ function drawCanvasText(ctx, element, rawLines, opts) {
         drawRoundedRect(ctx, bx, by, boxSize, boxSize, boxSize * 0.22);
         ctx.stroke();
       }
-    }
-
-    if (parsed.prefixType === "quote") {
-      ctx.globalAlpha = (ctx.globalAlpha ?? 1) * 0.78;
     }
 
     drawSpansOnCanvas(
@@ -2215,7 +2407,7 @@ function appendSpansToSvg(
     t.setAttribute("style", "white-space: pre;");
     t.setAttribute("direction", direction || "ltr");
     t.setAttribute("dominant-baseline", "alphabetic");
-    if (isQuote) t.setAttribute("opacity", "0.78");
+    if (isQuote) t.setAttribute("opacity", String(QUOTE_ALPHA));
     if (span.bold && !span.code) t.setAttribute("font-weight", "700");
     if (span.italic && !span.code) t.setAttribute("font-style", "italic");
     if (span.strike) t.setAttribute("text-decoration", "line-through");
@@ -2227,14 +2419,13 @@ function appendSpansToSvg(
 
 function appendSvgText(doc, svgNS, group, element, rawLines, opts) {
   const { fontFamilyStr, lineHeightPx, baselineOffset, direction } = opts;
-  const lines = balanceWrappedLines(rawLines);
-  const blocks = parseMarkdownBlocks(lines);
   const ctx = getMeasureCtx();
+  const blocks = layoutElementBlocks(ctx, element, rawLines, fontFamilyStr, lineHeightPx);
   const accentFill = "#6965db";
 
   let cursorY = 0;
 
-  for (const block of blocks) {
+  for (const [blockIndex, block] of blocks.entries()) {
     if (block.type === "codeblock") {
       const fontSize = element.fontSize;
       const cm = measureCodeBlock(ctx, block, fontSize);
@@ -2492,28 +2683,35 @@ function appendSvgText(doc, svgNS, group, element, rawLines, opts) {
     const lineH = lineHeightPx * parsed.scale;
     const { fontSize, prefixWidth, totalWidth, spanMetrics } =
       measureParsedLine(ctx, parsed, element.fontSize, fontFamilyStr);
-    const baselineY = cursorY + baselineOffset(fontSize, lineH);
+    const baselineY =
+      cursorY + getBaselineOffset(ctx, fontSize, lineH, fontFamilyStr, baselineOffset);
 
-    let startX = 0;
-    if (element.textAlign === "center") {
-      startX = (element.width - totalWidth) / 2;
-    } else if (element.textAlign === "right") {
-      startX = element.width - totalWidth;
-    }
+    const startX = getAlignedStartX(element, totalWidth);
+    const marker = parsed.continuation ? null : parsed.prefixType;
 
     const indentLevel = parsed.indent || 0;
     const indentPx = indentLevel * fontSize * LIST_INDENT_STEP_EM;
 
-    if (parsed.prefixType === "quote") {
+    if (marker === "quote") {
+      const rect = getQuoteBarRect(
+        ctx,
+        element,
+        blocks,
+        blockIndex,
+        cursorY,
+        lineH,
+        fontFamilyStr
+      );
       const bar = doc.createElementNS(svgNS, "rect");
-      bar.setAttribute("x", String(startX + indentPx + fontSize * 0.08));
-      bar.setAttribute("y", String(cursorY + lineH * 0.12));
-      bar.setAttribute("width", String(Math.max(2.5, fontSize * 0.13)));
-      bar.setAttribute("height", String(lineH * 0.76));
+      bar.setAttribute("x", String(rect.x));
+      bar.setAttribute("y", String(rect.y));
+      bar.setAttribute("width", String(rect.width));
+      bar.setAttribute("height", String(rect.height));
       bar.setAttribute("rx", "2");
       bar.setAttribute("fill", accentFill);
+      bar.setAttribute("opacity", String(QUOTE_ALPHA));
       group.appendChild(bar);
-    } else if (parsed.prefixType === "bullet") {
+    } else if (marker === "bullet") {
       const cx = startX + indentPx + fontSize * 0.36;
       const cy = baselineY - fontSize * 0.3;
       const r = Math.max(2, fontSize * 0.14);
@@ -2543,7 +2741,7 @@ function appendSvgText(doc, svgNS, group, element, rawLines, opts) {
         dot.setAttribute("fill", element.strokeColor);
         group.appendChild(dot);
       }
-    } else if (parsed.prefixType === "ordered") {
+    } else if (marker === "ordered") {
       const numEl = doc.createElementNS(svgNS, "text");
       numEl.setAttribute("x", String(startX + indentPx));
       numEl.setAttribute("y", String(baselineY));
@@ -2554,10 +2752,7 @@ function appendSvgText(doc, svgNS, group, element, rawLines, opts) {
       numEl.setAttribute("style", "white-space: pre;");
       numEl.textContent = formatOrderedMarker(parsed.orderNum, parsed.indent);
       group.appendChild(numEl);
-    } else if (
-      parsed.prefixType === "task-unchecked" ||
-      parsed.prefixType === "task-checked"
-    ) {
+    } else if (marker === "task-unchecked" || marker === "task-checked") {
       const boxSize = fontSize * 0.74;
       const bx = startX + indentPx + fontSize * 0.1;
       const by = baselineY - boxSize * 0.88;
@@ -2567,7 +2762,7 @@ function appendSvgText(doc, svgNS, group, element, rawLines, opts) {
       rect.setAttribute("width", String(boxSize));
       rect.setAttribute("height", String(boxSize));
       rect.setAttribute("rx", String(boxSize * 0.22));
-      if (parsed.prefixType === "task-checked") {
+      if (marker === "task-checked") {
         rect.setAttribute("fill", accentFill);
         group.appendChild(rect);
         const check = doc.createElementNS(svgNS, "path");
@@ -2611,21 +2806,20 @@ function appendSvgText(doc, svgNS, group, element, rawLines, opts) {
   }
 }
 
-export function measureNativeTextBox(text, fontSize, fontFamilyStr, lineHeight) {
+/** `originalText` is needed only when `text` has already been wrapped. */
+export function measureNativeTextBox(text, fontSize, fontFamilyStr, lineHeight, originalText) {
   const ctx = getMeasureCtx();
   const rawLines = String(text || "")
     .replace(/\r\n?/g, "\n")
     .split("\n");
   const enabled = Boolean(globalThis.__EXCALIDRAW_MD__?.enabled);
-  const lines = enabled ? balanceWrappedLines(rawLines) : rawLines;
   const fontStr = `${fontSize}px ${fontFamilyStr}`;
   const baseLinePx = fontSize * lineHeight;
 
   let width = 0;
   let height = 0;
   if (enabled) {
-    const blocks = parseMarkdownBlocks(lines);
-    for (const block of blocks) {
+    for (const block of parseBlocksForMeasure(rawLines, originalText)) {
       if (block.type === "codeblock") {
         const cm = measureCodeBlock(ctx, block, fontSize);
         width = Math.max(width, cm.totalWidth);
@@ -2641,7 +2835,7 @@ export function measureNativeTextBox(text, fontSize, fontFamilyStr, lineHeight) 
       }
     }
   } else {
-    for (const line of lines) {
+    for (const line of rawLines) {
       ctx.font = fontStr;
       width = Math.max(width, ctx.measureText(line || " ").width);
       height += baseLinePx;
